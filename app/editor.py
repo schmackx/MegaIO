@@ -9,8 +9,8 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QComboBox,
 
 from . import boards, i2c
 from .auth import NewPasswordDialog
-from .config import (I2C_KINDS, INPUT_KINDS, KINDS, OUTPUT_KINDS, SWATCHES, AppConfig, Control,
-                     Profile)
+from .config import (I2C_KINDS, INPUT_KINDS, KINDS, NO_PIN_KINDS, OUTPUT_KINDS, SOFT_KINDS, SOFT_SLOTS,
+                     SWATCHES, AppConfig, Control, Profile)
 from .logic import uses_clock
 from .icons import PICTOGRAMS, import_image, paint_symbol
 from .theme import color as theme_color
@@ -25,6 +25,17 @@ KIND_HELP = {
     "lcd": "Zeichendisplay (HD44780) mit I²C-Adapter auf der Rückseite, 4×20 oder 2×16 Zeichen.",
     "oled": "Kleines OLED mit 128×64 Pixel (Treiber SSD1306 oder SSD1315), 8 Zeilen zu 21 Zeichen.",
     "rfid": "NFC/RFID-Modul PN532, auf I²C umgestellt. Zeigt die Nummer (UID) der aufgelegten Karte.",
+    "vswitch": "Schalter nur in der App, ohne Pin und Kabel. Seinen Zustand liest du in der Logik mit dem "
+               "Baustein „Software-Eingang“. Beispiel: „Automatik EIN“.",
+    "vbutton": "Taster nur in der App, ohne Pin und Kabel: TRUE, solange du die Kachel gedrückt hältst. In der "
+               "Logik mit dem Baustein „Software-Eingang“. Beispiel: „Quittieren“ oder „Start“.",
+}
+
+SOFT_FAILSAFE_HELP = {
+    "off": "Reißt die Verbindung zum PC ab, sieht die Logik den Schalter als AUS.",
+    "on": "Reißt die Verbindung zum PC ab, sieht die Logik den Schalter als EIN. Das gilt auch, wenn der "
+          "Arduino ohne PC eingeschaltet wird.",
+    "keep": "Reißt die Verbindung zum PC ab, behält der Schalter seinen Zustand, bis der Arduino stromlos wird.",
 }
 
 FAILSAFE_HELP = {
@@ -236,6 +247,91 @@ class SymbolButton(QPushButton):
             self.setText("Wählen …")
 
 
+class DisplayLines(QWidget):
+    """Eine Eingabezeile je Displayzeile mit Längenprüfung und Lauftext."""
+
+    def __init__(self, c: Control, profile: Profile):
+        super().__init__()
+        self.profile = profile
+        self.cols, self.rows = 20, 4
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(3)
+        examples = ("MegaIO", "Uhrzeit {zeit}", "Lampe: {Lampe}")
+        self.entries = []
+        for i in range(8):
+            box = QWidget()
+            h = QHBoxLayout(box)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.setSpacing(6)
+            text = QLineEdit(c.lines[i] if i < len(c.lines) else "")
+            text.setPlaceholderText(examples[i] if i < len(examples) else "")
+            count = QLabel()
+            count.setFixedWidth(52)
+            count.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            run = QCheckBox("Lauftext")
+            run.setChecked(i < len(c.scroll) and bool(c.scroll[i]))
+            text.textChanged.connect(self.check)
+            run.toggled.connect(self.check)
+            for w in (text, count, run):
+                h.addWidget(w)
+            v.addWidget(box)
+            self.entries.append((box, text, count, run))
+        self.speed = QSpinBox()
+        self.speed.setRange(200, 3000)
+        self.speed.setSingleStep(100)
+        self.speed.setSuffix(" ms je Zeichen")
+        self.speed.setValue(c.scroll_ms)
+        self.speed_row = _row("Lauftext-Tempo", self.speed)
+        v.addWidget(self.speed_row)
+        self.warning = QLabel()
+        self.warning.setObjectName("Error")
+        self.warning.setWordWrap(True)
+        v.addWidget(self.warning)
+
+    def set_size(self, cols: int, rows: int):
+        self.cols, self.rows = cols, rows
+        for i, (box, *_) in enumerate(self.entries):
+            box.setVisible(i < rows)
+        self.check()
+
+    def cut_off(self) -> list[int]:
+        """Nummern der Zeilen, die abgeschnitten würden."""
+        return [i + 1 for i, (_, text, _c, run) in enumerate(self.entries[:self.rows])
+                if not run.isChecked() and i2c.longest(text.text(), self.profile) > self.cols]
+
+    def check(self, *_):
+        for _box, text, count, run in self.entries[:self.rows]:
+            n = i2c.longest(text.text(), self.profile)
+            long = n > self.cols
+            count.setText(f"{n}/{self.cols}")
+            count.setObjectName("Error" if long and not run.isChecked() else "Muted")
+            count.style().unpolish(count)
+            count.style().polish(count)
+        cut = self.cut_off()
+        hidden = [i + 1 for i in range(self.rows, 8) if self.entries[i][1].text()]
+        notes = []
+        if cut:
+            notes.append(f"Zeile {', '.join(map(str, cut))} ist zu lang und wird abgeschnitten.")
+        if hidden:
+            notes.append(f"Dieses Display hat nur {self.rows} Zeilen; Text darunter wird nicht angezeigt.")
+        self.warning.setText(" ".join(notes))
+        self.warning.setVisible(bool(notes))
+        self.speed_row.setVisible(any(e[3].isChecked() for e in self.entries[:self.rows]))
+
+    def lines(self) -> list[str]:
+        result = [e[1].text() for e in self.entries]
+        while result and not result[-1]:
+            result.pop()
+        return result
+
+    def scroll(self) -> list[bool]:
+        result = [e[3].isChecked() for e in self.entries]
+        while result and not result[-1]:
+            result.pop()
+        return result
+
+
 class ControlDialog(QDialog):
     def __init__(self, control: Control, profile: Profile, parent=None, is_new=False, link=None):
         super().__init__(parent)
@@ -255,7 +351,7 @@ class ControlDialog(QDialog):
 
         # ---- Richtung: das Wichtigste zuerst
         self.out_btn = QPushButton("AUSGANG  →\nschaltet LED, Relais, Motor")
-        self.in_btn = QPushButton("←  EINGANG\nliest Taster, Sensor, Poti")
+        self.in_btn = QPushButton("←  EINGANG\nTaster, Sensor, Software")
         self.i2c_btn = QPushButton("I²C-GERÄT\nDisplay, RFID-Leser")
         group = QButtonGroup(self)
         for b in (self.out_btn, self.in_btn, self.i2c_btn):
@@ -265,10 +361,11 @@ class ControlDialog(QDialog):
             b.setMinimumHeight(52)
             group.addButton(b)
         (self.out_btn if c.kind in OUTPUT_KINDS else
-         self.i2c_btn if c.kind in I2C_KINDS else self.in_btn).setChecked(True)
+         self.i2c_btn if c.kind in I2C_KINDS else self.in_btn).setChecked(True)  # auch Software-Eingänge
         direction = _row(self.out_btn, self.in_btn, self.i2c_btn, stretch=False)
 
         self.kind = QComboBox()
+        self.kind.setMinimumWidth(260)
         self.kind_help = _help("")
         self.pin = QComboBox()
         self.pin.setMinimumWidth(260)
@@ -334,15 +431,24 @@ class ControlDialog(QDialog):
         self.lcd_size.setCurrentIndex(max(0, self.lcd_size.findData(c.lcd_size)))
         self.size_row = _row(self.lcd_size)
         f1.addRow("Displaygröße", self.size_row)
-        self.lines = QPlainTextEdit("\n".join(c.lines))
-        self.lines.setFixedHeight(104)
-        self.lines.setPlaceholderText("MegaIO\nUhrzeit {zeit}\nLampe: {Lampe}")
+        self.lines = DisplayLines(c, profile)
+        self.lcd_size.currentIndexChanged.connect(lambda _: self._update_lines())
         names = ", ".join("{" + o.name + "}" for o in profile.controls
                           if o.kind not in I2C_KINDS and o.id != c.id)
         self.lines_row = _explained(self.lines, "Eine Zeile je Displayzeile. Platzhalter: {zeit}, {datum}, {karte}"
                                     + (f" und Zustände: {names}" if names else "") +
-                                    ". Ohne Verbindung zeigt das Display „Keine Verbindung“.")
+                                    ". Die Zahl rechts zeigt, wie lang die Zeile höchstens wird. Längere Sätze "
+                                    "laufen mit „Lauftext“ durch.")
         f1.addRow("Anzeigetext", self.lines_row)
+        self.keep_text = QCheckBox("Ohne App weiter anzeigen")
+        self.keep_text.setChecked(c.keep_text)
+        self.keep_row = _explained(
+            self.keep_text,
+            "Mit Haken bleibt der Text stehen, wenn die App zu ist. {zeit} und {datum} laufen dann mit der Uhr "
+            "DS3231 weiter; Werte, die nur die App kennt, werden zu „-“, Lauftexte stehen still. Nach einem "
+            "Stromausfall bleibt das Display leer, bis die App wieder verbunden war. Ohne Haken erscheint "
+            "„Keine Verbindung“.")
+        f1.addRow("", self.keep_row)
         self.cards = QPlainTextEdit("\n".join(f"{u} = {n}" for u, n in c.cards.items()))
         self.cards.setFixedHeight(90)
         self.cards.setPlaceholderText("04A1B2C3 = Chip Werkstatt")
@@ -380,9 +486,7 @@ class ControlDialog(QDialog):
             self.failsafe.addItem(label, key)
         self.failsafe.setCurrentIndex(max(0, self.failsafe.findData(c.failsafe)))
         self.fs_help = _help("")
-        self.failsafe.currentIndexChanged.connect(
-            lambda _: self.fs_help.setText(FAILSAFE_HELP[self.failsafe.currentData()]))
-        self.fs_help.setText(FAILSAFE_HELP[self.failsafe.currentData()])
+        self.failsafe.currentIndexChanged.connect(lambda _: self._update_fs_help())
 
         self.restore = QCheckBox("Letzten Zustand beim Verbinden wiederherstellen")
         self.restore.setChecked(c.restore)
@@ -463,7 +567,7 @@ class ControlDialog(QDialog):
     def _users(self) -> dict[int, str]:
         """Belegte Pins. Gibt es I²C-Geräte, sind auch SDA und SCL vergeben."""
         others = [o for o in self.profile.controls if o.id != self.orig_id]
-        users = {o.pin: o.name for o in others if o.kind not in I2C_KINDS}
+        users = {o.pin: o.name for o in others if o.kind not in NO_PIN_KINDS}
         if any(o.kind in I2C_KINDS for o in others) or uses_clock(self.profile):
             users.setdefault(self.board.sda, "I²C-Bus")
             users.setdefault(self.board.scl, "I²C-Bus")
@@ -516,7 +620,7 @@ class ControlDialog(QDialog):
 
     def _fill_kinds(self, select: str | None):
         wanted = (OUTPUT_KINDS if self.out_btn.isChecked() else
-                  I2C_KINDS if self.i2c_btn.isChecked() else INPUT_KINDS)
+                  I2C_KINDS if self.i2c_btn.isChecked() else INPUT_KINDS | SOFT_KINDS)
         self.kind.blockSignals(True)
         self.kind.clear()
         for k, label in KINDS.items():
@@ -529,11 +633,13 @@ class ControlDialog(QDialog):
     def _kind_changed(self):
         kind = self.kind.currentData()
         is_i2c = kind in I2C_KINDS
-        self.f1.setRowVisible(self.pin_row, not is_i2c)
+        self.f1.setRowVisible(self.pin_row, kind not in NO_PIN_KINDS)
         self.f1.setRowVisible(self.address_row, is_i2c)
         self.f1.setRowVisible(self.size_row, kind == "lcd")
         self.f1.setRowVisible(self.lines_row, kind in ("lcd", "oled"))
+        self.f1.setRowVisible(self.keep_row, kind in ("lcd", "oled"))
         self.f1.setRowVisible(self.cards_row, kind == "rfid")
+        self._update_lines()
         if is_i2c:
             usual = i2c.ADDRESSES[kind]
             keep = self.c.address if kind == self.c.kind and self.c.address else usual[0]
@@ -550,7 +656,22 @@ class ControlDialog(QDialog):
                 self.f2.setRowVisible(row, False)
             self.kind_help.setText(KIND_HELP[kind])
             return
+        if kind in SOFT_KINDS:
+            switch = kind == "vswitch"
+            self.f1.setRowVisible(self.texts_row, True)
+            for row in (self.pulse_row, self.pullup_row, self.scale_row, self.inv_row):
+                self.f1.setRowVisible(row, False)
+            self.f2.setRowVisible(self.fs_row, switch)
+            self.f2.setRowVisible(self.restore_row, switch)
+            self.f2.setRowVisible(self.group_row, False)
+            self.f2.setRowVisible(self.hotkey_row, True)
+            self.kind_help.setText(KIND_HELP[kind])
+            self._update_fs_help()
+            return
+        self._update_fs_help()
         current = self.pin.currentData() if self.pin.count() else self.c.pin
+        if current is not None and current < 0:
+            current = None
         users = self._users()
         self.pin.blockSignals(True)
         self.pin.clear()
@@ -562,7 +683,7 @@ class ControlDialog(QDialog):
             if p in users:
                 label += f"   (belegt: {users[p]})"
             self.pin.addItem(label, p)
-        idx = self.pin.findData(current)
+        idx = -1 if current is None else self.pin.findData(current)
         if idx < 0:
             free = [i for i in range(self.pin.count()) if self.pin.itemData(i) not in users]
             idx = free[0] if free else 0
@@ -584,6 +705,23 @@ class ControlDialog(QDialog):
             "Für Relaismodule, die bei LOW schalten (die meisten blauen Module): AN in der App = Pin LOW." if out else
             "Dreht die Anzeige um. Bei einem Taster gegen GND mit Pull-up: gedrückt = AN.")
         self._pin_changed()
+
+    def _update_fs_help(self):
+        texts = SOFT_FAILSAFE_HELP if self.kind.currentData() in SOFT_KINDS else FAILSAFE_HELP
+        self.fs_help.setText(texts[self.failsafe.currentData()])
+
+    def _free_slot(self) -> int:
+        """Nummer für einen Software-Eingang; eine schon vergebene bleibt."""
+        used = {o.slot for o in self.profile.controls if o.id != self.orig_id and o.kind in SOFT_KINDS}
+        if 0 <= self.c.slot < SOFT_SLOTS and self.c.slot not in used:
+            return self.c.slot
+        return next((n for n in range(SOFT_SLOTS) if n not in used), -1)
+
+    def _update_lines(self):
+        kind = self.kind.currentData()
+        if kind in ("lcd", "oled"):
+            probe = Control("", "", kind, lcd_size=self.lcd_size.currentData())
+            self.lines.set_size(*i2c.dims(probe))
 
     def _pin_changed(self):
         p = self.pin.currentData()
@@ -610,8 +748,14 @@ class ControlDialog(QDialog):
             return
         kind = self.kind.currentData()
         users = self._users()
-        pin, address = self.pin.currentData(), 0
-        if kind in I2C_KINDS:
+        pin, address, slot = self.pin.currentData(), 0, -1
+        if kind in SOFT_KINDS:
+            pin, slot = -1, self._free_slot()
+            if slot < 0:
+                QMessageBox.warning(self, "Nicht möglich",
+                                    f"Mehr als {SOFT_SLOTS} Software-Eingänge je Profil gehen nicht.")
+                return
+        elif kind in I2C_KINDS:
             pin = -1
             try:
                 address = int(self.address.currentText().strip(), 0)
@@ -622,7 +766,7 @@ class ControlDialog(QDialog):
                 return
             others = [o for o in self.profile.controls if o.id != self.orig_id]
             twin = next((o.name for o in others if o.kind in I2C_KINDS and o.address == address), None)
-            blocker = next((o.name for o in others if o.kind not in I2C_KINDS
+            blocker = next((o.name for o in others if o.kind not in NO_PIN_KINDS
                             and o.pin in (self.board.sda, self.board.scl)), None)
             if twin or blocker:
                 QMessageBox.warning(self, "Nicht möglich",
@@ -641,8 +785,19 @@ class ControlDialog(QDialog):
         c.kind = kind
         c.pin = pin
         c.address = address
+        c.slot = slot
+        c.keep_text = self.keep_text.isChecked()
         c.lcd_size = self.lcd_size.currentData()
-        c.lines = self.lines.toPlainText().split("\n")[:8] if self.lines.toPlainText() else []
+        if kind in ("lcd", "oled"):
+            cut = self.lines.cut_off()
+            if cut and QMessageBox.question(
+                    self, "Text zu lang",
+                    f"Zeile {', '.join(map(str, cut))} passt nicht auf das Display und wird abgeschnitten.\n"
+                    "Mit dem Haken „Lauftext“ läuft sie stattdessen durch.\n\nTrotzdem speichern?"
+            ) != QMessageBox.StandardButton.Yes:
+                return
+        c.lines, c.scroll = self.lines.lines(), self.lines.scroll()
+        c.scroll_ms = self.lines.speed.value()
         c.cards = i2c.parse_cards(self.cards.toPlainText())
         c.color = self.color.color
         c.on_text = self.on_text.text().strip()
@@ -655,7 +810,7 @@ class ControlDialog(QDialog):
         c.unit = self.unit.text().strip()
         c.failsafe = self.failsafe.currentData()
         c.restore = self.restore.isChecked()
-        c.group = "" if kind in I2C_KINDS else self.group.text().strip()
+        c.group = "" if kind in NO_PIN_KINDS else self.group.text().strip()
         c.hotkey = "" if kind in I2C_KINDS else self.hotkey.keySequence().toString()
         c.w = self.w.value()
         c.h = self.h.value()

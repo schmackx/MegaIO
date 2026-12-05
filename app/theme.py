@@ -104,6 +104,12 @@ QPlainTextEdit#Log {
     font-family: "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace; font-size: 9pt;
     border-radius: 0; border: none; border-top: 1px solid $bar_border; background: $log_bg; color: $pill_fg;
 }
+QToolBar { background: $bar; border: none; border-bottom: 1px solid $bar_border; padding: 5px 8px; spacing: 6px; }
+QToolBar::separator { width: 1px; background: $bar_border; margin: 4px 4px; }
+QSplitter::handle { background: $bar_border; }
+QSplitter::handle:horizontal { width: 3px; }
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
+QScrollBar::handle:horizontal { background: $track; border-radius: 2px; min-width: 30px; }
 QToolTip { background: $btn; color: $text; border: 1px solid $border; padding: 5px; }
 QSlider::groove:horizontal { height: 6px; background: $track; border-radius: 1px; }
 QSlider::handle:horizontal { background: $handle; border: 1px solid $handle_border; width: 10px; height: 20px; margin: -8px 0; border-radius: 2px; }

@@ -5,7 +5,7 @@ import time
 from PySide6.QtCore import QIODevice, QObject, Qt, QTimer, Signal
 from PySide6.QtSerialPort import QSerialPort, QSerialPortInfo
 
-FIRMWARE_VERSION = "4"  # muss zu FW_VERSION in MegaIO.ino passen
+FIRMWARE_VERSION = "6"  # muss zu FW_VERSION in MegaIO.ino passen
 ARDUINO_VIDS = {0x2341, 0x2A03, 0x1A86, 0x10C4, 0x0403}  # Arduino, CH340, CP210x, FTDI
 
 
@@ -32,6 +32,7 @@ class SerialLink(QObject):
     lg_error = Signal(str)
     lg_values = Signal(str)  # Zustände der Bausteine als Hex
     clock = Signal(str, str, bool)  # Datum, Uhrzeit, gültig; Datum "" = keine Uhr
+    soft_state = Signal(int)  # Software-Eingänge als Bitmaske
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -121,6 +122,14 @@ class SerialLink(QObject):
         if was_open:
             self.closed.emit(reason)
 
+    def drain(self, timeout_ms: int = 600) -> None:
+        """Wartet, bis alles gesendet ist (z. B. vor dem Trennen). Ohne Ereignisschleife."""
+        end = time.monotonic() + timeout_ms / 1000
+        while self._queue and self.port.isOpen() and time.monotonic() < end:
+            self._flush()
+            self.port.waitForBytesWritten(20)
+            time.sleep(0.004)  # dem Arduino Zeit lassen, den Empfangspuffer zu leeren
+
     def send(self, line: str, pause_ms: int = 0) -> None:
         """pause_ms: danach so lange nichts senden (für Befehle, die den Arduino kurz beschäftigen)."""
         if not self.port.isOpen():
@@ -140,7 +149,8 @@ class SerialLink(QObject):
             if self._queue[0].startswith("~"):
                 self._pause_until = time.monotonic() + int(self._queue.pop(0)[1:]) / 1000
                 return
-            data = (self._queue[0] + "\n").encode()
+            # ein Byte je Zeichen: Displaytext nutzt 0x80..0xFE als Sonderzeichen
+            data = (self._queue[0] + "\n").encode("latin-1", errors="replace")
             if budget < 32 and len(data) > budget:
                 return  # lange Zeilen (Displaytext) erst im nächsten Takt
             self._queue.pop(0)
@@ -206,6 +216,8 @@ class SerialLink(QObject):
                     self.i2c_found.emit(int(parts[1]))
             elif cmd in ("I2COK", "I2CERR"):
                 self.i2c_status.emit(int(parts[1]), cmd == "I2COK")
+            elif cmd == "VM":
+                self.soft_state.emit(int(parts[1]))
             elif cmd == "CARD":
                 self.card.emit(parts[1])
             elif cmd == "LG":

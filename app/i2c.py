@@ -5,12 +5,17 @@ Die App setzt den Displaytext zusammen, der Arduino schreibt ihn nur auf das Dis
 import re
 import time
 
-from .config import OUTPUT_KINDS, Control, Profile
+from .config import OUTPUT_KINDS, SOFT_KINDS, Control, Profile
 
 # Übliche Adressen je Geräteart (die erste ist die Vorgabe)
 ADDRESSES = {"lcd": (0x27, 0x3F), "oled": (0x3C, 0x3D), "rfid": (0x24,)}
 LCD_SIZES = {"20x4": (20, 4), "16x2": (16, 2)}
 MIN_FIRMWARE = 3
+OFFLINE_FIRMWARE = 6  # ab hier kann ein Display ohne App weiterlaufen
+
+# Sonderzeichen in TXT, siehe MegaIO.ino
+_TIME = "".join(chr(0x80 + i) for i in range(8))        # hh:mm:ss aus der Uhr am Arduino
+_DATE = "".join(chr(0x80 + i) for i in range(8, 18))    # tt.mm.jjjj
 
 _REPLACE = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ß": "ss",
                           "°": "'", "€": "EUR", "–": "-", "„": '"', "“": '"'})
@@ -39,25 +44,110 @@ def value_text(c: Control, v: int) -> str:
     return c.off_text or "AUS"
 
 
-def render(c: Control, profile: Profile, values: dict, card: str) -> list[str]:
-    """Zeilen eines Displays mit eingesetzten Platzhaltern."""
-    def fill(match):
-        key = match.group(1).strip()
-        low = key.lower()
-        if low == "zeit":
-            return time.strftime("%H:%M:%S")
-        if low == "datum":
-            return time.strftime("%d.%m.%Y")
-        if low == "karte":
-            return card or "-"
-        for o in profile.controls:
-            if o.name.lower() == low and (o.kind in OUTPUT_KINDS or o.kind in ("input", "analog")):
-                return value_text(o, values[o.id]) if o.id in values else "-"
-        return match.group(0)  # unbekannt: stehen lassen, damit der Tippfehler auffällt
+def _find(profile: Profile, key: str) -> Control | None:
+    return next((o for o in profile.controls
+                 if o.name.lower() == key and (o.kind in OUTPUT_KINDS | SOFT_KINDS
+                                               or o.kind in ("input", "analog"))), None)
 
+
+def _value(key: str, profile: Profile, values: dict, card: str) -> str | None:
+    """Text eines Platzhalters; None, wenn er unbekannt ist."""
+    if key == "zeit":
+        return time.strftime("%H:%M:%S")
+    if key == "datum":
+        return time.strftime("%d.%m.%Y")
+    if key == "karte":
+        return card or "-"
+    o = _find(profile, key)
+    if o:
+        return value_text(o, values[o.id]) if o.id in values else "-"
+    return None
+
+
+def expand(line: str, profile: Profile, values: dict, card: str) -> str:
+    """Platzhalter einsetzen; noch nicht auf die Displaybreite gekürzt."""
+    def fill(match):
+        text = _value(match.group(1).strip().lower(), profile, values, card)
+        return match.group(0) if text is None else text  # unbekannt stehen lassen: Tippfehler fällt auf
+
+    return device_text(_PLACEHOLDER.sub(fill, line))
+
+
+def _from_app(text: str) -> str:
+    """Als Wert der App markieren: Ist die App weg, zeigt der Arduino dafür "-"."""
+    return "".join(chr(0x80 | ord(ch)) for ch in device_text(text))
+
+
+def expand_offline(line: str, profile: Profile, values: dict, card: str, rtc: bool) -> str:
+    """Wie expand, aber für Displays, die ohne App weiterlaufen. rtc: Die Uhr am Arduino stimmt."""
+    parts = _PLACEHOLDER.split(line)  # abwechselnd fester Text und Name eines Platzhalters
+    result = []
+    for i, part in enumerate(parts):
+        if not i % 2:
+            result.append(device_text(part))
+            continue
+        key = part.strip().lower()
+        if rtc and key in ("zeit", "datum"):
+            result.append(_TIME if key == "zeit" else _DATE)
+            continue
+        text = _value(key, profile, values, card)
+        result.append(device_text("{" + part + "}") if text is None else _from_app(text))
+    return "".join(result)
+
+
+def uses_time(c: Control) -> bool:
+    return any(m.strip().lower() in ("zeit", "datum") for line in c.lines for m in _PLACEHOLDER.findall(line))
+
+
+def longest(line: str, profile: Profile) -> int:
+    """So viele Zeichen kann die Zeile höchstens brauchen, wenn alle Platzhalter eingesetzt sind."""
+    def fill(match):
+        key = match.group(1).strip().lower()
+        if key == "zeit":
+            return "00:00:00"
+        if key == "datum":
+            return "00.00.0000"
+        if key == "karte":
+            names = [n or uid for o in profile.controls if o.kind == "rfid" for uid, n in o.cards.items()]
+            return max(names + ["0" * 8], key=lambda t: len(device_text(t)))  # übliche Karte: 8 Zeichen
+        o = _find(profile, key)
+        if not o:
+            return match.group(0)
+        ends = (0, 255) if o.kind == "pwm" else (0, 1023) if o.kind == "analog" else (0, 1)
+        return max((value_text(o, v) for v in ends), key=lambda t: len(device_text(t)))
+
+    return len(device_text(_PLACEHOLDER.sub(fill, line)))
+
+
+def scrolled(text: str, cols: int, step_ms: int, now: float) -> str:
+    """Ausschnitt eines Lauftextes. Hängt nur von der Zeit ab, am Anfang bleibt er kurz stehen."""
+    if len(text) <= cols:
+        return text
+    loop = text + "   "
+    hold = 3
+    step = int(now * 1000 / max(200, step_ms)) % (len(loop) + hold)
+    start = max(0, step - hold)
+    return (loop + loop)[start:start + cols]
+
+
+def render(c: Control, profile: Profile, values: dict, card: str, now: float | None = None,
+           offline: bool = False, rtc: bool = False) -> list[str]:
+    """Zeilen eines Displays, wie sie gerade angezeigt werden.
+
+    offline: mit den Sonderzeichen, die der Arduino auch ohne App versteht (nur zum Senden).
+    """
     cols, rows = dims(c)
+    now = time.monotonic() if now is None else now
     lines = (list(c.lines) + [""] * rows)[:rows]
-    return [device_text(_PLACEHOLDER.sub(fill, line))[:cols] for line in lines]
+    result = []
+    for i, line in enumerate(lines):
+        text = (expand_offline(line, profile, values, card, rtc) if offline
+                else expand(line, profile, values, card))
+        if i < len(c.scroll) and c.scroll[i]:
+            result.append(scrolled(text, cols, c.scroll_ms, now))
+        else:
+            result.append(text[:cols])
+    return result
 
 
 def parse_cards(text: str) -> dict:

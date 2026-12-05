@@ -4,7 +4,7 @@ from PySide6.QtWidgets import (QApplication, QGridLayout, QHBoxLayout, QSlider, 
                                QWidget)
 
 from . import boards, i2c
-from .config import I2C_KINDS, INPUT_KINDS, KINDS, OUTPUT_KINDS, Control, Profile
+from .config import I2C_KINDS, INPUT_KINDS, KINDS, OUTPUT_KINDS, SOFT_KINDS, Control, Profile
 from .icons import paint_symbol, pixmap
 from .logic import LogicError, compile_logic
 from .theme import accent_text, color, current, on_color, qcolor
@@ -68,6 +68,9 @@ class Tile(QWidget):
     def subtitle(self) -> str:
         if self.c.kind in I2C_KINDS:
             return f"I²C 0x{self.c.address:02X} · {KINDS[self.c.kind]}"
+        if self.c.kind in SOFT_KINDS:
+            s = f"Software-Eingang · {KINDS[self.c.kind].replace('Software-', '')}"
+            return s + (f" · Taste {self.c.hotkey}" if self.c.hotkey else "")
         direction = "Ausgang" if self.c.kind in OUTPUT_KINDS else "Eingang"
         pin = boards.get(self.board.profile.board).pin_label(self.c.pin)
         s = f"{direction} {pin} · {KINDS.get(self.c.kind, self.c.kind).replace('Eingang ', '')}"
@@ -459,6 +462,7 @@ TILE_CLASSES = {
     "lcd": DisplayTile, "oled": DisplayTile, "rfid": RfidTile,
     "toggle": ToggleTile, "momentary": MomentaryTile, "pulse": PulseTile,
     "pwm": PwmTile, "input": InputTile, "analog": AnalogTile,
+    "vswitch": ToggleTile, "vbutton": MomentaryTile,
 }
 
 

@@ -17,6 +17,7 @@ tty.setraw(slave)
 print("Simulierter Mega auf:", os.ttyname(slave), flush=True)
 
 mode, val, fs, pulse = {}, {}, {}, {}
+soft = [0]  # Software-Eingänge als Bitmaske
 program, stored = {}, [0, 0]  # Logikbausteine; Anzahl und Prüfsumme (wird nicht ausgeführt)
 timeout_ms, last_rx, fs_active = 0, time.time(), False
 
@@ -32,7 +33,7 @@ def handle(line):
     if cmd == "PING":
         out("PONG")
     elif cmd == "HELLO":
-        out("READY MEGAIO 4 MEGA")
+        out("READY MEGAIO 6 MEGA")
     elif cmd == "RESET":
         mode.clear(); val.clear(); fs.clear(); pulse.clear()
     elif cmd == "TIMEOUT":
@@ -42,7 +43,11 @@ def handle(line):
     elif cmd == "GET":
         for q, m in mode.items():
             out(f"{'S' if m == 'OUT' else 'IN' if m.startswith('IN') else 'A'} {q} {val.get(q, 0)}")
+        out(f"VM {soft[0]}")
         out("END")
+    elif cmd == "VI":
+        soft[0] = soft[0] | 1 << p if int(a[2]) else soft[0] & ~(1 << p)
+        out(f"VM {soft[0]}")
     elif cmd == "MODE":
         if a[2] == "NONE":
             mode.pop(p, None)
@@ -91,7 +96,7 @@ def failsafe():
     out("FAILSAFE")
 
 
-out("READY MEGAIO 4 MEGA")
+out("READY MEGAIO 6 MEGA")
 buf, t_in, t_a = b"", time.time(), time.time()
 while True:
     r, _, _ = select.select([master], [], [], 0.02)
@@ -101,7 +106,7 @@ while True:
             line, buf = buf.split(b"\n", 1)
             if line.strip():
                 last_rx, fs_active = time.time(), False
-                handle(line.decode().strip())
+                handle(line.decode("latin-1").strip())
     now = time.time()
     for q, (end, rest) in list(pulse.items()):
         if now >= end:

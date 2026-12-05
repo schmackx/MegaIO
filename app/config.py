@@ -14,6 +14,8 @@ KINDS = {
     "pwm": "Dimmer (PWM)",
     "input": "Eingang digital",
     "analog": "Eingang analog",
+    "vswitch": "Software-Schalter",
+    "vbutton": "Software-Taster",
     "lcd": "LCD-Display (HD44780)",
     "oled": "OLED-Display 128×64",
     "rfid": "RFID-Leser (PN532)",
@@ -21,6 +23,9 @@ KINDS = {
 OUTPUT_KINDS = {"toggle", "momentary", "pulse", "pwm"}
 INPUT_KINDS = {"input", "analog"}
 I2C_KINDS = {"lcd", "oled", "rfid"}  # hängen am I²C-Bus, haben eine Adresse statt eines Pins
+SOFT_KINDS = {"vswitch", "vbutton"}  # Software-Eingänge: nur in der App, ein Bit auf dem Arduino
+NO_PIN_KINDS = I2C_KINDS | SOFT_KINDS  # pin = -1
+SOFT_SLOTS = 16  # so viele Software-Eingänge kennt die Firmware
 
 SWATCHES = ["#2f6f9f", "#3d8b5f", "#c08429", "#b4483f", "#7a5c99", "#2c8c8c", "#a85a7c", "#6b747c"]
 
@@ -58,6 +63,10 @@ class Control:
     lcd_size: str = "20x4"
     lines: list = field(default_factory=list)  # Displaytext, mit Platzhaltern wie {zeit}
     cards: dict = field(default_factory=dict)  # RFID: UID -> Name
+    scroll: list = field(default_factory=list)  # Display: je Zeile True = Lauftext
+    scroll_ms: int = 400  # Lauftext: Zeit je Schritt
+    keep_text: bool = True  # Display: ohne App den Text stehen lassen
+    slot: int = -1  # Software-Eingang: Nummer des Bits auf dem Arduino
 
     @staticmethod
     def from_dict(d: dict) -> "Control":
@@ -72,16 +81,18 @@ class Profile:
     controls: list[Control] = field(default_factory=list)
     board: str = "mega"  # Schlüssel aus boards.BOARDS
     logic: list = field(default_factory=list)  # Bausteine der Logik, siehe logic.py
+    networks: list = field(default_factory=list)  # Netzwerke, in die die Bausteine einsortiert sind
 
     def to_dict(self) -> dict:
         return {"name": self.name, "columns": self.columns, "board": self.board,
-                "controls": [asdict(c) for c in self.controls], "logic": self.logic}
+                "controls": [asdict(c) for c in self.controls], "logic": self.logic, "networks": self.networks}
 
     @staticmethod
     def from_dict(d: dict) -> "Profile":
-        from .logic import clean  # logic.py baut auf diesem Modul auf
-        return Profile(name=d.get("name", "Profil"), columns=int(d.get("columns", 4)),
-                       logic=clean(d.get("logic", [])),
+        from .logic import clean, clean_networks  # logic.py baut auf diesem Modul auf
+        blocks = clean(d.get("logic", []))
+        return Profile(networks=clean_networks(d.get("networks"), blocks), name=d.get("name", "Profil"), columns=int(d.get("columns", 4)),
+                       logic=blocks,
                        board=str(d.get("board", "mega")),
                        controls=[Control.from_dict(c) for c in d.get("controls", [])])
 
@@ -114,6 +125,7 @@ class AppConfig:
     tile_height: int = 130
     active: str = "Standard"
     geometry: str = ""
+    logic_geometry: str = ""  # Größe und Lage des Logik-Fensters
     theme: str = "dark"  # dark | light
     admin_salt: str = ""
     admin_hash: str = ""
@@ -145,7 +157,7 @@ class AppConfig:
         try:
             with open(path, encoding="utf-8") as f:
                 d = json.load(f)
-            for k in ("port", "autoconnect", "timeout_ms", "tile_height", "active", "geometry",
+            for k in ("port", "autoconnect", "timeout_ms", "tile_height", "active", "geometry", "logic_geometry",
                       "theme", "admin_salt", "admin_hash"):
                 if k in d:
                     setattr(cfg, k, d[k])
@@ -162,6 +174,7 @@ class AppConfig:
         d = {
             "port": self.port, "autoconnect": self.autoconnect, "timeout_ms": self.timeout_ms,
             "tile_height": self.tile_height, "active": self.active, "geometry": self.geometry,
+            "logic_geometry": self.logic_geometry,
             "theme": self.theme, "admin_salt": self.admin_salt, "admin_hash": self.admin_hash,
             "profiles": [p.to_dict() for p in self.profiles],
         }

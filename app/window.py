@@ -13,7 +13,8 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QFileD
 
 from . import __version__, boards, i2c, logic
 from .auth import LoginDialog, NewPasswordDialog, has_password
-from .config import I2C_KINDS, OUTPUT_KINDS, AppConfig, Control, Profile, new_id
+from .config import (I2C_KINDS, NO_PIN_KINDS, OUTPUT_KINDS, SOFT_KINDS, AppConfig, Control, Profile,
+                     new_id)
 from .editor import ControlDialog, SettingsDialog
 from .flash import FlashDialog
 from .icons import export_images, icon, import_images
@@ -37,11 +38,14 @@ class MainWindow(QMainWindow):
         self._flashing = False
         self._i2c_ok = False  # Firmware kann I²C
         self._logic_ok = False  # Firmware kann Logik
+        self._fw_version = 0
         self._program = logic.Program()  # Logik des aktiven Profils
         self._on_device = False  # genau dieses Programm läuft auf dem Arduino
         self._clock_wanted = False
+        self._rtc_ok = False  # die Uhr am Arduino stimmt, Displays dürfen sie selbst anzeigen
         self._logic_editor: LogicEditor | None = None
         self.sync = LogicSync(self.link, self)
+        self._outdated = False  # Logik braucht neuere Firmware als die auf dem Arduino
         self._shown: dict[tuple[int, int], str] = {}  # (Adresse, Zeile) -> zuletzt gesendeter Text
         self._held: dict[int, Control] = {}
         self._ports: list[tuple[str, str]] = []
@@ -87,9 +91,15 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Bereit")
 
         self.display_timer = QTimer(self)
-        self.display_timer.setInterval(300)
+        self.display_timer.setInterval(100)  # fein genug für Lauftexte
         self.display_timer.timeout.connect(self._update_displays)
         self.display_timer.start()
+
+        # läuft die App lange: Uhr am Arduino ab und zu nachstellen (Sommer-/Winterzeit)
+        self.clock_timer = QTimer(self)
+        self.clock_timer.setInterval(10 * 60 * 1000)
+        self.clock_timer.timeout.connect(self._check_display_clock)
+        self.clock_timer.start()
 
         # Signale
         self.board.action.connect(self._on_action)
@@ -107,6 +117,7 @@ class MainWindow(QMainWindow):
         L.pwm_state.connect(self._on_pwm)
         L.input_state.connect(self._on_input)
         L.analog_state.connect(self._on_analog)
+        L.soft_state.connect(self._on_soft)
         L.device_error.connect(self._on_device_error)
         L.card.connect(self._on_card)
         L.i2c_status.connect(self._on_i2c_status)
@@ -231,6 +242,8 @@ class MainWindow(QMainWindow):
         self.theme_btn.setToolTip("Helles Design" if dark else "Dunkles Design")
         self._update_edit_button()
         self._update_role()
+        if getattr(self, "_logic_editor", None):
+            self._logic_editor.update_icons()
 
     def _update_edit_button(self):
         on = self.edit_btn.isChecked()
@@ -271,6 +284,8 @@ class MainWindow(QMainWindow):
         return True
 
     def _logout(self):
+        if self._logic_editor and not self._logic_editor.close():
+            return  # ungespeicherte Logik: Abmelden abgebrochen
         self.edit_btn.setChecked(False)
         self.is_admin = False
         self._update_role()
@@ -297,7 +312,7 @@ class MainWindow(QMainWindow):
         self._schedule_save()
 
     def _toggle_edit(self, on: bool):
-        if on and not self._require_admin():
+        if on and (self._logic_open() or not self._require_admin()):
             self.edit_btn.setChecked(False)
             return
         self._release_held()
@@ -351,9 +366,18 @@ class MainWindow(QMainWindow):
 
     def _toggle_connect(self):
         if self.link.is_open:
-            self.link.close("Getrennt", safe=True)
+            self._disconnect("Getrennt")
         else:
             self._connect()
+
+    def _disconnect(self, reason: str):
+        """Sauber trennen: Displays vorher so beschreiben, wie sie ohne App stehen bleiben sollen."""
+        if self.link.is_ready and self._i2c_ok:
+            for c in self.profile.controls:
+                if c.kind in ("lcd", "oled") and self._keeps(c):
+                    self._send_display(c, now=0.0)  # Lauftexte vom Anfang an
+            self.link.drain()
+        self.link.close(reason, safe=True)
 
     def _connect(self):
         port = self.port_combo.currentData()
@@ -371,8 +395,11 @@ class MainWindow(QMainWindow):
     def _on_ready(self, ver: str, fw_board: str):
         self._fw_board = boards.by_fw_name(fw_board)
         self._i2c_ok = ver.isdigit() and int(ver) >= i2c.MIN_FIRMWARE
-        self._logic_ok = ver.isdigit() and int(ver) >= logic.MIN_FIRMWARE
+        self._fw_version = int(ver) if ver.isdigit() else 0
+        self._logic_ok = self._fw_version >= logic.MIN_FIRMWARE
         self._on_device = False
+        self._rtc_ok = False
+        self._clock_wanted = False
         self._set_pill("on", "Verbunden")
         self.connect_btn.setText("Trennen")
         self.board.set_live(True)
@@ -412,6 +439,10 @@ class MainWindow(QMainWindow):
         inv = int(c.inverted)
         if c.kind in I2C_KINDS:
             self._configure_i2c(c)
+        elif c.kind in SOFT_KINDS:
+            if self._soft_ok(c):
+                start = int(bool(c.state)) if c.kind == "vswitch" and c.restore else 0
+                send(f"VI {c.slot} {start}")
         elif c.kind in OUTPUT_KINDS:
             start = c.state if (c.restore and c.kind in ("toggle", "pwm")) else 0
             if c.kind == "pwm":
@@ -437,6 +468,10 @@ class MainWindow(QMainWindow):
         cols, rows = i2c.dims(c)
         kind = f"LCD {cols} {rows}" if c.kind == "lcd" else "OLED"
         self.link.send(f"DSP {c.address} {kind}", 60)  # Einrichten dauert ein paar Millisekunden
+        if self._keeps(c):
+            self.link.send(f"DSP {c.address} KEEP")
+            if i2c.uses_time(c):
+                self._check_display_clock()
         for key in [k for k in self._shown if k[0] == c.address]:
             del self._shown[key]
 
@@ -444,7 +479,10 @@ class MainWindow(QMainWindow):
         """Gerät bzw. Pin eines entfernten oder geänderten Elements freigeben."""
         if not self.link.is_ready or c.id in self._program.roles:
             return
-        if c.kind not in I2C_KINDS:
+        if c.kind in SOFT_KINDS:
+            if self._fw_version >= 6 and c.slot >= 0:
+                self.link.send(f"VI {c.slot} 0")
+        elif c.kind not in I2C_KINDS:
             self.link.send(f"MODE {c.pin} NONE")
         elif self._i2c_ok:
             self.link.send("NFC OFF" if c.kind == "rfid" else f"DSP {c.address} OFF")
@@ -458,10 +496,35 @@ class MainWindow(QMainWindow):
                 tile.update()
             if not (self.link.is_ready and self._i2c_ok):
                 continue
-            for row, text in enumerate(i2c.render(c, self.profile, self.board.values, self.board.last_card)):
-                if self._shown.get((c.address, row)) != text:
-                    self._shown[(c.address, row)] = text
-                    self.link.send(f"TXT {c.address} {row} {text}")
+            self._send_display(c)
+
+    def _keeps(self, c: Control) -> bool:
+        return c.keep_text and self._fw_version >= i2c.OFFLINE_FIRMWARE
+
+    def _send_display(self, c: Control, now: float | None = None):
+        """Geänderte Zeilen eines Displays senden."""
+        rows = i2c.render(c, self.profile, self.board.values, self.board.last_card, now,
+                          offline=self._keeps(c), rtc=self._rtc_ok)
+        for row, text in enumerate(rows):
+            if self._shown.get((c.address, row)) != text:
+                self._shown[(c.address, row)] = text
+                self.link.send(f"TXT {c.address} {row} {text}")
+
+    def _display_clock_used(self) -> bool:
+        return any(c.kind in ("lcd", "oled") and self._keeps(c) and i2c.uses_time(c) for c in self.profile.controls)
+
+    def _check_display_clock(self):
+        """Uhr am Arduino abfragen, wenn ein Display sie ohne App anzeigen soll."""
+        if self.link.is_ready and not self._clock_wanted and self._display_clock_used():
+            self._clock_wanted = True
+            self.link.send("CLK")
+
+    def _soft_ok(self, c: Control) -> bool:
+        if self._fw_version >= 6 and c.slot >= 0:
+            return True
+        self.statusBar().showMessage("Software-Eingänge brauchen neue Firmware: Einstellungen → Firmware aufspielen.",
+                                     8000)
+        return False
 
     def _on_card(self, uid: str):
         for c in self.profile.controls:
@@ -506,6 +569,14 @@ class MainWindow(QMainWindow):
             return True
         if problem:
             self._on_device_error(f"Logik ist nicht aktiv: {problem}")
+        self._outdated = self._program.needs > self._fw_version
+        if self._outdated:
+            # nichts löschen: was auf dem Arduino gespeichert ist, läuft bis zum Firmware-Update weiter
+            self.sync.cancel()
+            self._program = logic.Program()
+            self._apply_config()
+            self._on_device_error("Diese Logik braucht neuere Firmware: Einstellungen → Firmware aufspielen.")
+            return True
         self._trusted = trusted
         self.sync.query(self._program)
         return True
@@ -593,38 +664,64 @@ class MainWindow(QMainWindow):
         wanted, self._clock_wanted = self._clock_wanted, False
         if self._logic_editor:
             self._logic_editor.show_clock(day, clock, valid)
+        if not day:
+            self._rtc_ok = False
+        elif valid:
+            self._rtc_ok = True
         if not wanted:
             return
         if not day:
-            self._on_device_error("Keine Uhr DS3231 gefunden – die Zeitschaltuhr bleibt aus.")
+            self._on_device_error("Keine Uhr DS3231 gefunden – die Zeitschaltuhr bleibt aus."
+                                  if self._program.uses_clock else
+                                  "Keine Uhr DS3231 gefunden – ohne App kann das Display keine Uhrzeit zeigen.")
             return
         try:
             off = abs((datetime.fromisoformat(f"{day} {clock}") - datetime.now()).total_seconds())
         except ValueError:
             off = None
-        if not valid or off is None or off > 30:
+        # zeigt ein Display die Uhr selbst an, fällt schon eine kleine Abweichung auf
+        if not valid or off is None or off > (2 if self._display_clock_used() else 30):
             self._set_clock()  # auch nach Sommer-/Winterzeit
             self.statusBar().showMessage("Uhr am Arduino wurde nach dem PC gestellt", 6000)
 
     def _edit_logic(self):
+        if self._logic_editor:
+            self._logic_editor.bring_to_front()
+            return
         if not self._require_admin():
             return
         self._release_held()
+        self.edit_btn.setChecked(False)
         self._logic_editor = LogicEditor(self, self.profile)
-        try:
-            self._logic_editor.exec()
-        finally:
-            self._logic_editor = None
-            if self.link.is_ready and self._logic_ok:
-                self.link.send("LG MON 0")
+        self._logic_editor.closed.connect(self._logic_closed)
+        self._logic_editor.show()
 
-    def apply_logic(self, blocks: list):
+    def _logic_closed(self):
+        self._logic_editor = None
+        if self.link.is_ready and self._logic_ok:
+            self.link.send("LG MON 0")
+        self._schedule_save()  # Fenstergröße
+
+    def _logic_open(self) -> bool:
+        """Solange das Logik-Fenster offen ist, bleiben Elemente und Profile unverändert."""
+        if not self._logic_editor:
+            return False
+        self.statusBar().showMessage("Schließe zuerst das Logik-Fenster.", 5000)
+        self._logic_editor.bring_to_front()
+        return True
+
+    def apply_logic(self, profile: Profile, blocks: list, networks: list) -> bool:
         """Aus dem Logik-Editor: speichern und auf den Arduino übertragen."""
-        self.profile.logic = copy.deepcopy(blocks)
+        if not self.is_admin or profile is not self.profile:
+            return False
+        profile.logic = copy.deepcopy(blocks)
+        profile.networks = copy.deepcopy(networks)
         self._save_now()
         self.board.rebuild()
-        if self.link.is_ready:
+        # nur neu einrichten, wenn sich das Programm geändert hat – sonst bleiben alle Ausgänge ruhig
+        if self.link.is_ready and (not self._on_device or self._logic_changed()):
             self._configure_all()
+        return True
 
     @property
     def logic_supported(self) -> bool:
@@ -636,6 +733,8 @@ class MainWindow(QMainWindow):
             return "Nicht verbunden – Änderungen werden beim nächsten Verbinden übertragen.", None
         if not self._logic_ok:
             return "Der Arduino braucht neue Firmware: Einstellungen → Firmware aufspielen.", None
+        if self._outdated:
+            return "Diese Logik braucht neuere Firmware: Einstellungen → Firmware aufspielen.", None
         if self.sync.busy:
             return "Übertrage …", None
         if not self._on_device:
@@ -656,6 +755,11 @@ class MainWindow(QMainWindow):
     # ============================================================= actions
     def _on_action(self, c: Control, kind: str, value: int):
         if not self.link.is_ready:
+            return
+        if c.kind in SOFT_KINDS:
+            if self._soft_ok(c):
+                # nach dem Drücken kurz warten, damit die Logik auch einen sehr kurzen Klick sieht
+                self.link.send(f"VI {c.slot} {int(bool(value))}", 30 if value else 0)
             return
         inv = int(c.inverted)
         if kind == "set":
@@ -682,7 +786,7 @@ class MainWindow(QMainWindow):
         return [c for c in self.profile.controls if c.pin == pin and c.kind in kinds]
 
     def _remember(self, c: Control, v: int):
-        if c.kind in ("toggle", "pwm") and c.state != v:
+        if c.kind in ("toggle", "pwm", "vswitch") and c.state != v:
             c.state = v
             self._schedule_save()
 
@@ -707,6 +811,13 @@ class MainWindow(QMainWindow):
     def _on_input(self, pin: int, v: int):
         for c in self._controls_on(pin, {"input"}):
             self.board.set_value(c.id, v ^ int(c.inverted))
+
+    def _on_soft(self, mask: int):
+        for c in self.profile.controls:
+            if c.kind in SOFT_KINDS and c.slot >= 0:
+                v = mask >> c.slot & 1
+                self.board.set_value(c.id, v)
+                self._remember(c, v)
 
     def _on_analog(self, pin: int, v: int):
         for c in self._controls_on(pin, {"analog"}):
@@ -749,7 +860,7 @@ class MainWindow(QMainWindow):
                 if self.profile.logic and self._logic_changed():
                     self._configure_all()
                 else:
-                    if (old.pin, old.address, old.kind) != (c.pin, c.address, c.kind):
+                    if (old.pin, old.address, old.kind, old.slot) != (c.pin, c.address, c.kind, c.slot):
                         self._release_control(old)
                     self._configure_control(c)
         self._schedule_save()
@@ -783,7 +894,7 @@ class MainWindow(QMainWindow):
         self.board.rebuild()
 
     def _settings(self):
-        if not self._require_admin():
+        if self._logic_open() or not self._require_admin():
             return
         dlg = SettingsDialog(self.cfg, self.profile, self)
         accepted = dlg.exec() == SettingsDialog.DialogCode.Accepted
@@ -816,8 +927,8 @@ class MainWindow(QMainWindow):
         bus = {new.sda, new.scl} if any(c.kind in I2C_KINDS for c in self.profile.controls) else set()
         moved = {}
         for c in self.profile.controls:
-            if c.kind in I2C_KINDS:
-                moved[c.id] = -1  # hat eine Adresse statt eines Pins
+            if c.kind in NO_PIN_KINDS:
+                moved[c.id] = -1  # I²C-Adresse bzw. Software-Eingang statt eines Pins
             else:
                 pin = boards.remap_pin(c.pin, old, new, c.kind)
                 moved[c.id] = None if pin in bus else pin
@@ -848,7 +959,7 @@ class MainWindow(QMainWindow):
             return
         self._release_held()
         if self.link.is_open:
-            self.link.close("Getrennt", safe=True)
+            self._disconnect("Getrennt")
         self._flashing = True
         try:
             dlg = FlashDialog(boards.get(self.profile.board), port, self)
@@ -868,7 +979,7 @@ class MainWindow(QMainWindow):
 
     def _choose_profile(self, name: str):
         """Auswahl in der Topbar – ein Profilwechsel stellt alle Pins um."""
-        if name != self.cfg.active and not self._require_admin():
+        if name != self.cfg.active and (self._logic_open() or not self._require_admin()):
             self.profile_combo.setCurrentText(self.cfg.active)
             return
         self._switch_profile(name)
@@ -889,7 +1000,7 @@ class MainWindow(QMainWindow):
         return name if ok and name else None
 
     def _profile_new(self):
-        if not self._require_admin():
+        if self._logic_open() or not self._require_admin():
             return
         name = self._ask_name("Neues Profil", self.cfg.unique_name("Profil"))
         if not name:
@@ -903,7 +1014,7 @@ class MainWindow(QMainWindow):
             self._switch_profile(self.cfg.profiles[-1].name)
 
     def _profile_duplicate(self):
-        if not self._require_admin():
+        if self._logic_open() or not self._require_admin():
             return
         name = self._ask_name("Profil duplizieren", self.cfg.unique_name(self.profile.name + " Kopie"))
         if name:
@@ -913,7 +1024,7 @@ class MainWindow(QMainWindow):
             self._switch_profile(p.name)
 
     def _profile_rename(self):
-        if not self._require_admin():
+        if self._logic_open() or not self._require_admin():
             return
         name = self._ask_name("Profil umbenennen", self.profile.name)
         if name and name != self.profile.name:
@@ -924,7 +1035,7 @@ class MainWindow(QMainWindow):
             self._schedule_save()
 
     def _profile_delete(self):
-        if not self._require_admin():
+        if self._logic_open() or not self._require_admin():
             return
         if len(self.cfg.profiles) < 2:
             QMessageBox.information(self, "Profil löschen", "Das letzte Profil kann nicht gelöscht werden.")
@@ -951,7 +1062,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Exportiert: {path}", 4000)
 
     def _profile_import(self):
-        if not self._require_admin():
+        if self._logic_open() or not self._require_admin():
             return
         path, _ = QFileDialog.getOpenFileName(self, "Profil importieren", "", "JSON (*.json)")
         if not path:
@@ -1019,7 +1130,10 @@ class MainWindow(QMainWindow):
         super().changeEvent(ev)
 
     def closeEvent(self, ev):
+        if self._logic_editor and not self._logic_editor.close():
+            ev.ignore()
+            return
         self.cfg.geometry = bytes(self.saveGeometry().toBase64().data()).decode()
-        self.link.close("", safe=True)
+        self._disconnect("")
         self._save_now()
         super().closeEvent(ev)

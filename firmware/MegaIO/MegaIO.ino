@@ -17,13 +17,16 @@
     PULSE <p> <ms> <lvl>  Pegel lvl für ms, danach Gegenpegel
     FS <p> <-1|0|1>       Failsafe-Pegel (-1 = unverändert)
     GET                   alle Zustände melden, dann END
+    VI <nr 0..15> <0|1>   Software-Eingang setzen -> VM <maske>  (bleibt bei RESET erhalten)
 
   I2C (SDA/SCL, Adressen dezimal):
     I2C SCAN              Geräte suchen -> I2C <adr> ..., I2C END
     DSP <adr> LCD <sp> <z>  HD44780-Display mit PCF8574 einrichten
     DSP <adr> OLED        OLED 128x64 (SSD1306/SSD1315), 21 Zeichen x 8 Zeilen
     DSP <adr> OFF         Display nicht mehr beschreiben
-    TXT <adr> <zeile> <text>
+    DSP <adr> KEEP        bei Verbindungsverlust den Text stehen lassen
+    TXT <adr> <zeile> <text>   Sonderzeichen: 0x80..0x87 Uhrzeit, 0x88..0x91 Datum (aus der DS3231),
+                          0xA0..0xFE Teil eines Werts der App (ohne App "-")
     NFC <adr>|OFF         PN532-Leser abfragen
 
   Logik (Funktionsbausteine, laufen ohne PC weiter, gespeichert im EEPROM):
@@ -43,6 +46,7 @@
     IN <p> <0|1>  digitaler Eingang (entprellt)
     A <p> <v>     Analogwert 0..1023
     FAILSAFE      Failsafe wurde ausgelöst
+    VM <maske>    Software-Eingänge (Bit je Eingang)
     CARD <uid>    RFID-Karte gelesen (Hex)
     I2COK <adr> 0     Gerät antwortet
     I2CERR <adr> 0    Gerät antwortet nicht
@@ -54,7 +58,7 @@
 #include <avr/eeprom.h>
 #include <util/crc16.h>
 
-#define FW_VERSION "4"
+#define FW_VERSION "6"
 
 #if defined(ARDUINO_AVR_MEGA2560) || defined(ARDUINO_AVR_MEGA)
   #define BOARD_NAME "MEGA"
@@ -100,6 +104,10 @@ uint8_t len_ = 0;
 const uint8_t PF_IN = 1, PF_SINK = 2, PF_ASSIGN = 4, PF_KEEP = 8, PF_REPORT = 64;  // Bit 4/5: Failsafe-Art
 uint8_t lg_[NPINS];
 bool pcPresent = false;  // false nach dem Start und nach einem Failsafe
+uint16_t vin = 0;        // Software-Eingänge aus der App
+const uint8_t VIN_COUNT = 16;
+
+void reportVin() { Serial.print(F("VM ")); Serial.println(vin); }
 
 bool validPin(int p) { return p >= 2 && p < NPINS; }  // 0/1 = USB-Seriell
 bool pwmPin(int p) { return digitalPinHasPWM(p); }
@@ -160,12 +168,37 @@ struct Display {
   uint8_t dirty;      // Bit je Zeile
   uint8_t row, col;   // Zeile, die gerade geschrieben wird
   bool busy;
+  bool keep;          // ohne App den Text stehen lassen
   char text[DISP_ROWS][DISP_COLS];
 };
 Display disp_[MAX_DISP];
 
 bool i2cOn = false;
 uint8_t scanAddr = 0;  // 0 = keine Suche aktiv
+
+// Zuletzt gelesene Zeit der DS3231: Sekunde, Minute, Stunde, Tag, Monat, Jahr (2-stellig)
+uint8_t rtcNow[6];
+bool clockValid = false;
+
+bool isClockChar(char c) { return (uint8_t)c >= 0x80 && (uint8_t)c <= 0x91; }
+
+// Zeichen i aus "hh:mm:ss" (0..7) bzw. "tt.mm.20jj" (8..17)
+char clockChar(uint8_t i) {
+  static const uint8_t field[18] PROGMEM = { 2, 2, 9, 1, 1, 9, 0, 0, 3, 3, 8, 4, 4, 8, 6, 7, 5, 5 };
+  uint8_t f = pgm_read_byte(field + i);
+  if (f == 9) return ':';
+  if (f == 8) return '.';
+  if (f == 6) return '2';
+  if (f == 7) return '0';
+  if (!clockValid) return '-';
+  bool tens = i + 1 < 18 && pgm_read_byte(field + i + 1) == f;
+  return (char)('0' + (tens ? rtcNow[f] / 10 : rtcNow[f] % 10));
+}
+
+char shownChar(char c) {
+  if ((uint8_t)c >= 0xA0) return (char)(c & 0x7F);
+  return isClockChar(c) ? clockChar((uint8_t)c - 0x80) : c;
+}
 
 bool i2cStart() {
   if (i2cOn) return true;
@@ -260,15 +293,26 @@ void addDisplay(uint8_t addr, uint8_t type, uint8_t cols, uint8_t rows) {
   d->rows = constrain(rows, 1, DISP_ROWS);
   d->dirty = 0;
   d->busy = false;
+  d->keep = false;
   d->row = 0;
   for (uint8_t r = 0; r < d->rows; r++) setRow(*d, r, "");
 }
 
 void displaysFailsafe() {
   for (uint8_t i = 0; i < MAX_DISP; i++) {
-    if (disp_[i].type == D_NONE) continue;
-    setRow(disp_[i], 0, "Keine Verbindung");
-    for (uint8_t r = 1; r < disp_[i].rows; r++) setRow(disp_[i], r, "");
+    Display &d = disp_[i];
+    if (d.type == D_NONE) continue;
+    if (!d.keep) {
+      setRow(d, 0, "Keine Verbindung");
+      for (uint8_t r = 1; r < d.rows; r++) setRow(d, r, "");
+      continue;
+    }
+    for (uint8_t r = 0; r < d.rows; r++)  // Werte der App wären ab jetzt veraltet
+      for (uint8_t c = 0; c < DISP_COLS; c++)
+        if ((uint8_t)d.text[r][c] >= 0xA0) {
+          d.text[r][c] = (uint8_t)d.text[r][c] == 0xA0 ? ' ' : '-';
+          d.dirty |= (uint8_t)(1 << r);
+        }
   }
 }
 
@@ -288,8 +332,8 @@ bool displayStep(Display &d) {
       return true;
     }
   }
-  bool ok = d.type == D_LCD ? lcdByte(d.addr, d.text[d.row][d.col], true)
-                            : oledChar(d.addr, d.row, d.col, d.text[d.row][d.col]);
+  char c = shownChar(d.text[d.row][d.col]);
+  bool ok = d.type == D_LCD ? lcdByte(d.addr, c, true) : oledChar(d.addr, d.row, d.col, c);
   if (!ok) { report("I2CERR", d.addr, 0); d.type = D_NONE; return true; }
   if (++d.col >= (d.type == D_LCD ? d.cols : DISP_COLS)) d.busy = false;
   return true;
@@ -424,7 +468,11 @@ bool handleI2c(const char *cmd, const char *a1, const char *a2, const char *a3, 
     uint8_t addr = a1 ? atoi(a1) : 0;
     if (a2 && !strcmp_P(a2, PSTR("LCD"))) addDisplay(addr, D_LCD, a3 ? atoi(a3) : 20, a4 ? atoi(a4) : 4);
     else if (a2 && !strcmp_P(a2, PSTR("OLED"))) addDisplay(addr, D_OLED, DISP_COLS, DISP_ROWS);
-    else { Display *d = findDisplay(addr); if (d) d->type = D_NONE; }
+    else {
+      Display *d = findDisplay(addr);
+      if (d && a2 && !strcmp_P(a2, PSTR("KEEP"))) d->keep = true;
+      else if (d) d->type = D_NONE;
+    }
     return true;
   }
   if (!strcmp_P(cmd, PSTR("NFC"))) {
@@ -492,7 +540,7 @@ enum : uint8_t {
   B_DI = 1, B_AI, B_QS, B_CLK,
   B_AND, B_OR, B_XOR, B_SR, B_RS, B_RTRIG, B_FTRIG, B_TOG, B_CTU,
   B_TON, B_TOF, B_TP, B_BLINK,
-  B_Q, B_QSET, B_QRST, B_QPWM, B_LAST = B_QPWM
+  B_Q, B_QSET, B_QRST, B_QPWM, B_VIN, B_LAST = B_VIN
 };
 
 struct LBlock { uint8_t type, flags, pin, neg, in[4]; uint32_t a, b; };  // 16 Byte, wie in app/logic.py
@@ -526,9 +574,6 @@ void eeWrite(uint8_t *dst, const void *data, uint8_t n, uint8_t job, uint8_t arg
 
 // ---- Uhr DS3231
 const uint8_t RTC_ADDR = 0x68;
-bool clockValid = false;
-uint16_t clockMinute = 0;
-uint8_t clockDay = 0;  // 0 = Montag
 
 uint8_t bcd(uint8_t v) { return (v >> 4) * 10 + (v & 0x0F); }
 uint8_t toBcd(uint8_t v) { return (uint8_t)((v / 10) << 4 | (v % 10)); }
@@ -562,10 +607,7 @@ bool rtcRead(uint8_t *t, bool *valid) {
   // Bit 7 im Status: die Uhr stand still (Batterie leer oder neu)
   *valid = !(status & 0x80) && t[1] < 60 && t[2] < 24 && t[3] >= 1 && t[3] <= 31 && t[4] >= 1 && t[4] <= 12;
   clockValid = *valid;
-  if (*valid) {
-    clockMinute = t[2] * 60 + t[1];
-    clockDay = weekday(2000 + t[5], t[4], t[3]);
-  }
+  if (*valid) memcpy(rtcNow, t, sizeof(rtcNow));
   return true;
 }
 
@@ -595,6 +637,8 @@ void rtcSet(const uint8_t *v) {  // jj mm tt hh mi ss
 bool clockActive(const LBlock &k) {
   if (!clockValid || k.a == k.b) return false;
   uint16_t on = k.a, off = k.b;
+  uint16_t clockMinute = rtcNow[2] * 60 + rtcNow[1];
+  uint8_t clockDay = weekday(2000 + rtcNow[5], rtcNow[4], rtcNow[3]);  // 0 = Montag
   bool today = k.flags & (1 << clockDay);
   if (on < off) return today && clockMinute >= on && clockMinute < off;
   bool yesterday = k.flags & (1 << ((clockDay + 6) % 7));  // über Mitternacht
@@ -621,6 +665,7 @@ bool lgValid(const LBlock &k, uint8_t n) {
     if (!validPin(k.pin) || !digitalCapable(k.pin)) return false;
   }
   if (k.type == B_AI && (k.pin < FIRST_ANALOG || k.pin >= NPINS)) return false;
+  if (k.type == B_VIN && k.pin >= VIN_COUNT) return false;
   if (k.type == B_QPWM && !pwmPin(k.pin)) return false;
   return true;
 }
@@ -697,6 +742,8 @@ void lgStart(uint8_t n) {
       }
     }
     if (k.type == B_CLK) lgUsesClock = true;
+    // Software-Eingang mit "Einschalten": nach dem Start ohne PC gleich an
+    if (k.type == B_VIN && ((k.flags >> 3) & 3) == 1 && !pcPresent) vin |= (uint16_t)1 << p;
   }
   lgCount = n;
   lgRunning = n > 0;
@@ -733,6 +780,7 @@ void lgScan(unsigned long now) {
         if (mode_[p] == M_OUT) q = (val_[p] > 0) != (bool)((k.flags >> 1) & 1);
         break;
       case B_CLK: q = clockActive(k); break;
+      case B_VIN: q = (vin >> p) & 1; break;
       case B_AND: {
         bool any = false, all = true;
         for (uint8_t j = 0; j < 4; j++) if (used[j]) { any = true; all = all && in[j]; }
@@ -746,7 +794,7 @@ void lgScan(unsigned long now) {
       case B_RTRIG: q = in[0] && !prev; prev = in[0]; break;
       case B_FTRIG: q = !in[0] && prev; prev = in[0]; break;
       case B_TOG:
-        if (in[1]) q = false; else if (in[0] && !prev) q = !q;
+        if (in[1]) q = false; else if (in[2]) q = true; else if (in[0] && !prev) q = !q;  // T, R, S
         prev = in[0];
         break;
       case B_CTU:
@@ -818,11 +866,6 @@ void lgTask(unsigned long now) {
     return;
   }
   if (!lgRunning) return;
-  if (lgUsesClock && now - lgLastClock >= 500) {
-    lgLastClock = now;
-    uint8_t t[6]; bool v;
-    if (i2cStart()) rtcRead(t, &v);
-  }
   if (now - lgLast >= 10) { lgLast = now; lgScan(now); }
   if (now - lgLastReport >= 50) {  // Meldungen bündeln, damit ein schneller Takt die Leitung nicht flutet
     lgLastReport = now;
@@ -830,6 +873,32 @@ void lgTask(unsigned long now) {
       if (lg_[p] & PF_REPORT) { lg_[p] &= (uint8_t)~PF_REPORT; reportPin(p); }
   }
   if (lgMon && now - lgLastMon >= 200) { lgLastMon = now; lgMonitor(); }
+}
+
+// Uhr lesen, wenn die Logik oder ein Display sie braucht; Displayzeilen mit Uhrzeit neu schreiben
+void clockTask(unsigned long now) {
+  if (now - lgLastClock < 250) return;
+  lgLastClock = now;
+  bool shown = false;
+  for (uint8_t i = 0; i < MAX_DISP; i++) {
+    Display &d = disp_[i];
+    if (d.type == D_NONE) continue;
+    for (uint8_t r = 0; r < d.rows; r++)
+      for (uint8_t c = 0; c < d.cols; c++)
+        if (isClockChar(d.text[r][c])) shown = true;
+  }
+  if (!shown && !(lgRunning && lgUsesClock)) return;
+  uint8_t second = rtcNow[0], t[6];
+  bool before = clockValid, v;
+  if (!i2cStart()) return;
+  rtcRead(t, &v);
+  if (!shown || (second == rtcNow[0] && before == clockValid)) return;
+  for (uint8_t i = 0; i < MAX_DISP; i++) {
+    Display &d = disp_[i];
+    for (uint8_t r = 0; d.type != D_NONE && r < d.rows; r++)
+      for (uint8_t c = 0; c < d.cols; c++)
+        if (isClockChar(d.text[r][c])) { d.dirty |= (uint8_t)(1 << r); break; }
+  }
 }
 
 // Gespeichertes Programm nach dem Einschalten starten
@@ -925,6 +994,15 @@ void applyFailsafe() {
       setOut(p, fs_[p]);
     }
   }
+  LBlock k;
+  for (uint8_t i = 0; lgRunning && i < lgCount; i++) {  // Software-Eingänge: ihr Failsafe steht im Baustein
+    lgBlock(i, k);
+    if (k.type != B_VIN) continue;
+    uint8_t kind = (k.flags >> 3) & 3;
+    if (kind == 0) vin &= (uint16_t)~((uint16_t)1 << k.pin);
+    else if (kind == 1) vin |= (uint16_t)1 << k.pin;
+  }
+  reportVin();
   displaysFailsafe();
   Serial.println(F("FAILSAFE"));
 }
@@ -953,11 +1031,19 @@ void handle(char *s) {
   if (!strcmp_P(cmd, PSTR("TIMEOUT"))) { timeoutMs = a1 ? strtoul(a1, NULL, 10) : 0; return; }
   if (!strcmp_P(cmd, PSTR("GET"))) {
     for (int i = 2; i < NPINS; i++) reportPin(i);
+    reportVin();
     Serial.println(F("END"));
     return;
   }
 
   if (handleI2c(cmd, a1, a2, a3, a4)) return;
+
+  if (!strcmp_P(cmd, PSTR("VI"))) {
+    if (p < 0 || p >= VIN_COUNT || !a2) { err(F("Eingang")); return; }
+    if (atoi(a2)) vin |= (uint16_t)1 << p; else vin &= (uint16_t)~((uint16_t)1 << p);
+    reportVin();
+    return;
+  }
 
   if (!validPin(p)) { err(F("pin")); return; }
 
@@ -1073,6 +1159,7 @@ void loop() {
     }
   }
 
+  clockTask(now);
   i2cTask(now);
   lgTask(now);
 

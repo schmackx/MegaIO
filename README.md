@@ -67,28 +67,56 @@ Die App startet immer in der Rolle **Benutzer**. Zum Umstellen musst du dich als
 
 **Anschluss** (vorher USB abziehen): VCC → die auf dem Modul angegebene Versorgung (LCD meist 5V, bei OLED und PN532 oft 3,3–5 V), GND → GND, SDA → D20 (Mega) bzw. A4 (Uno/Nano), SCL → D21 bzw. A5. Alle Geräte hängen parallel an diesen vier Leitungen.
 
-In der App: **Bearbeiten** → **+** → **I²C-Gerät**. **Geräte suchen** zeigt die gefundenen Adressen (Arduino muss verbunden sein). Auf Displays kannst du Platzhalter verwenden: `{zeit}`, `{datum}`, `{karte}` und den Namen eines Elements, z. B. `{Lampe}`. Beim Verbindungsverlust zeigen die Displays „Keine Verbindung“. Der RFID-Leser zeigt aufgelegte Karten an; Kartennummern sind kopierbar und kein sicherer Schlüssel.
+In der App: **Bearbeiten** → **+** → **I²C-Gerät**. **Geräte suchen** zeigt die gefundenen Adressen (Arduino muss verbunden sein). Auf Displays kannst du Platzhalter verwenden: `{zeit}`, `{datum}`, `{karte}` und den Namen eines Elements, z. B. `{Lampe}`. Beim Bearbeiten steht neben jeder Zeile, wie lang sie höchstens wird (z. B. 23/16). Zu lange Zeilen werden abgeschnitten, außer **Lauftext** ist angehakt; dann laufen sie durch (Tempo einstellbar). Der Lauftext kommt von der App und läuft nur bei bestehender Verbindung.
+
+**Ohne App weiter anzeigen** (je Display, Vorgabe an, ab Firmware 6): Der Text bleibt stehen, wenn die App zu ist. `{zeit}` und `{datum}` laufen dann mit der DS3231 am Arduino weiter. Werte, die nur die App kennt (z. B. `{Lampe}`, `{karte}`), werden zu „-“, Lauftexte stehen still. Ohne gültige DS3231 erscheinen auch für die Zeit Striche. Die Einrichtung liegt im Arbeitsspeicher: Nach Stromausfall oder Neustart des Arduino bleibt das Display leer, bis die App wieder verbunden war. Ohne Haken zeigt das Display bei Verbindungsverlust „Keine Verbindung“.
+
+Der RFID-Leser zeigt aufgelegte Karten an; Kartennummern sind kopierbar und kein sicherer Schlüssel.
 
 ## Logik und Timer (Funktionsplan)
-Oben auf **Logik** (nur Admin) baust du einfache Steuerungen aus Bausteinen, ähnlich wie ein FUP-Programm. Die Logik **läuft auf dem Arduino**: auch ohne PC, nach dem Aus- und Einschalten startet sie von selbst. Mit **Übernehmen** wird sie übertragen; ist die App verbunden, leuchten aktive Signale grün.
+Oben auf **Logik** (nur Admin) öffnet sich ein eigenes, in der Größe veränderbares Fenster. Dort baust du Steuerungen aus Bausteinen wie in einem FUP-Programm. Die Logik **läuft auf dem Arduino**: auch ohne PC, nach dem Aus- und Einschalten startet sie von selbst. Mit **Übernehmen** (Strg+S) wird sie übertragen; ist die App verbunden, leuchten aktive Signale grün. Solange das Fenster offen ist, bleiben Elemente und Profile im Hauptfenster unverändert.
 
-1. Lege zuerst auf der Hauptseite die Elemente an (Eingänge, Ausgänge).
-2. Wähle im Logik-Fenster eine **Vorlage** (z. B. Treppenlicht) oder einzelne Bausteine.
-3. Ziehe vom Ausgang **Q** eines Bausteins auf einen Eingang. Ein Klick auf den Eingang negiert ihn, ein Rechtsklick löst die Verbindung.
+1. Lege zuerst im Hauptfenster die Elemente an (Eingänge, Ausgänge).
+2. Ziehe links eine **Vorlage** (z. B. Treppenlicht) oder einen Baustein in ein Netzwerk. Ein Klick fügt ihn in das gewählte Netzwerk ein.
+3. Ziehe vom Ausgang **Q** eines Bausteins auf einen Eingang.
 
-| Gruppe | Bausteine |
+**Verbindungen:** Ein verbundenes Ende am Eingang anfassen und auf einen anderen Eingang ziehen = umhängen; auf einen anderen Ausgang = andere Quelle; ins Leere = löschen. Leitung anklicken und **Entf** löscht sie ebenfalls. Ein Klick auf einen verbundenen Eingang negiert ihn. Ein Rechtsklick öffnet ein Menü.
+
+**Netzwerke** unterteilen den Plan. Sie haben Titel und Kommentar, lassen sich einklappen, verschieben, kopieren und löschen und werden von oben nach unten abgearbeitet. Leitungen bleiben innerhalb eines Netzwerks. Signale gelangen mit **Merkern** ins nächste: „Merker =“ schreibt (je Merker nur einmal), „Merker lesen“ liest. Merker kosten keinen Platz auf dem Arduino.
+
+| Taste | Wirkung |
 |---|---|
-| Signale | Eingang, Analogwert (Vergleich mit Hysterese), Ausgangszustand, Zeitschaltuhr |
-| Verknüpfen | UND, ODER, XOR, SR- und RS-Speicher, Flanke ↑/↓, Stromstoß, Zähler |
-| Zeit | Einschaltverzögerung (TON), Nachlauf (TOF), Impuls/Countdown (TP), Blinker/Takt |
-| Ausgänge | Ausgang = (folgt immer der Logik), Setzen S, Rücksetzen R (Kachel bleibt bedienbar) |
+| Strg+Z / Strg+Y | Rückgängig / Wiederholen |
+| Strg+C / Strg+X / Strg+V | Kopieren / Ausschneiden / Einfügen (ohne gewählten Baustein: ganzes Netzwerk kopieren) |
+| Strg+D | Duplizieren |
+| Strg+A, Strg+Klick, Rahmen ziehen | Mehrere Bausteine wählen |
+| Entf, Pfeiltasten, Esc | Löschen, verschieben, Auswahl aufheben |
+| Strg+N / Strg+S / Strg+W | Neues Netzwerk / Übernehmen / Fenster schließen |
+
+| Gruppe | Bausteine (Namen wie in Siemens / TwinCAT) |
+|---|---|
+| Eingänge | Eingang, Ausgang lesen, Merker lesen, Vergleicher (GT / LT mit Hysterese), Zeitschaltuhr |
+| Bitverknüpfung | AND, OR, XOR |
+| Flipflops / Flanken | SR (SET1 vorrangig), RS (RESET1 vorrangig), Stromstoß mit T, R und S (R vor S), R_TRIG, F_TRIG |
+| Zeiten / Zähler | TON, TOF, TP, BLINK, CTU |
+| Zuweisungen | = Zuweisung (Ausgang folgt der Logik), S Setzen, R Rücksetzen (Kachel bleibt bedienbar), Merker = |
+
+SR und RS verhalten sich wie in TwinCAT (IEC 61131-3). In Siemens TIA ist die Benennung umgekehrt: Dort ist beim „SR“ das Rücksetzen vorrangig.
 
 - **Läuft ohne PC weiter** (je Ausgangsbaustein, Vorgabe an): Ohne Haken gilt bei getrennter Verbindung der Failsafe des Elements.
 - Mega: bis zu 64 Bausteine, Uno und Nano: bis zu 20.
 - Beim Verbinden vergleicht die App das Programm. Ist auf dem Arduino ein anderes gespeichert, fragt sie nach; ersetzen darf es nur ein Admin.
 - Ein Profil ohne Logik löscht beim Übernehmen das Programm auf dem Arduino.
+- Der S-Eingang des Stromstoßschalters braucht **Firmware 5**, der Software-Eingang **Firmware 6**. Mit älterer Firmware überträgt die App nichts und lässt das gespeicherte Programm in Ruhe.
 - **Zeitschaltuhr:** braucht eine Uhr **DS3231** am I²C-Bus (VCC → 5V, GND, SDA, SCL; 32K und SQW bleiben frei). Die App stellt sie beim Verbinden nach dem PC, auch nach einer Sommer-/Winterzeit-Umstellung. Ohne gültige Uhr bleibt der Baustein aus.
 - **Batterie:** Viele DS3231-Module laden die Knopfzelle. Dann darf nur ein Akku (LIR2032) hinein, keine CR2032.
+
+## Software-Eingänge
+Ein **Software-Schalter** oder **Software-Taster** (**+** → **Eingang** → Art) ist eine Kachel ohne Pin und Kabel, wie eine BOOL-Variable, die eine Visualisierung schreibt. In der Logik liest du ihn mit dem Baustein **Software-Eingang**; ohne Logik bewirkt er nichts (außer als Platzhalter auf einem Display). Je Profil sind 16 möglich, nötig ist **Firmware 6**.
+
+- Der Zustand liegt auf dem Arduino. Beim Verbinden stellt die App den Schalter wieder her (abschaltbar), der Taster ist AUS.
+- Ist die App weg, gilt beim Schalter sein **Failsafe** (aus, ein, unverändert), der Taster ist immer FALSE.
+- „Ein“ als Failsafe gilt auch, wenn der Arduino ohne PC eingeschaltet wird. „Unverändert“ hält nur, solange der Arduino Strom hat.
 
 ## Element-Typen
 | Typ | Funktion |
@@ -99,6 +127,7 @@ Oben auf **Logik** (nur Admin) baust du einfache Steuerungen aus Bausteinen, äh
 | Dimmer (PWM) | Schieberegler von 0 bis 100 %, nur an den Pins D2–D13 und D44–D46 |
 | Eingang digital | Zeigt einen Pin an (Endschalter, Taster), mit Entprellung und optionalem Pull-up |
 | Eingang analog | Zeigt A0–A15 an, frei skalierbar mit Einheit |
+| Software-Schalter / -Taster | Eingang nur in der App, ohne Pin, für die Logik |
 
 Für jedes Element wählst du zuerst **Ausgang** oder **Eingang**. Das Symbol ist ein mitgeliefertes Piktogramm, ein eigenes Bild (PNG, JPG, SVG …) oder ein Emoji; eigene Bilder werden beim Profil-Export mitgenommen. Außerdem stellst du ein: Name, Farbe, Beschriftung für AN und AUS, Logik invertieren (für Low-aktive Relais), Failsafe (aus, an oder unverändert), Zustand nach Neustart wiederherstellen, Verriegelungsgruppe, Tastenkürzel und Größe (1–4 × 1–4 Kacheln).
 
@@ -149,8 +178,9 @@ Die App sendet zeilenweise Text mit 115200 Baud:
 - `MODE p OUT lvl`, `MODE p IN|INPU|AIN|NONE`
 - `SET p 0|1`, `PWM p 0..255`, `PULSE p ms lvl`
 - `FS p -1|0|1`, `TIMEOUT ms`, `RESET`, `SAFE`, `GET`, `PING`, `HELLO`
-- I²C: `I2C SCAN`, `DSP adr LCD sp z|OLED|OFF`, `TXT adr zeile text`, `NFC adr|OFF`
+- I²C: `I2C SCAN`, `DSP adr LCD sp z|OLED|OFF|KEEP`, `TXT adr zeile text` (ein Byte je Zeichen: 0x80–0x87 Uhrzeit, 0x88–0x91 Datum aus der DS3231, 0xA0–0xFE Zeichen eines Werts der App), `NFC adr|OFF`
+- Software-Eingänge: `VI nr 0|1`
 - Logik: `LG INFO`, `LG CLR`, `LG B nr <32 Hexzeichen>`, `LG END anzahl crc`, `LG MON 0|1` (jede Zeile erst nach der Bestätigung senden; Aufbau eines Bausteins siehe `app/logic.py`)
 - Uhr: `CLK`, `CLK SET jj mm tt hh mi ss`
 
-Der Arduino meldet zurück: `S p v` (digital), `P p v` (PWM), `IN p v`, `A p v`, `FAILSAFE`, `I2C adr` / `I2C END`, `I2COK adr 0`, `I2CERR adr 0`, `CARD uid`, `LG INFO läuft anzahl crc max`, `LG OK x`, `LG ERR text`, `LV hex`, `CLOCK datum zeit gültig` / `CLOCK NONE`, `ERR …`
+Der Arduino meldet zurück: `S p v` (digital), `P p v` (PWM), `IN p v`, `A p v`, `FAILSAFE`, `I2C adr` / `I2C END`, `I2COK adr 0`, `I2CERR adr 0`, `CARD uid`, `LG INFO läuft anzahl crc max`, `LG OK x`, `LG ERR text`, `LV hex`, `CLOCK datum zeit gültig` / `CLOCK NONE`, `VM maske` (Software-Eingänge), `ERR …`
