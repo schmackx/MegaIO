@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (QApplication, QGridLayout, QHBoxLayout, QSlider, 
 from . import boards, i2c
 from .config import I2C_KINDS, INPUT_KINDS, KINDS, OUTPUT_KINDS, Control, Profile
 from .icons import paint_symbol, pixmap
+from .logic import LogicError, compile_logic
 from .theme import accent_text, color, current, on_color, qcolor
 
 MIME = "application/x-megaio-control"
@@ -26,7 +27,12 @@ class Tile(QWidget):
         self._pressed = False
         self._drag_start: QPoint | None = None
         self.setAcceptDrops(True)
+        self.role = board.logic_roles.get(control.id, "")
+        if self.role == "assign":
+            self.interactive = False  # die Logik bestimmt den Zustand
         self.setToolTip(self.c.hotkey and f"Taste: {self.c.hotkey}")
+        if self.role == "assign":
+            self.setToolTip("Wird von der Logik geschaltet")
         self._update_cursor()
 
     # --------------------------------------------------------------- state
@@ -65,7 +71,9 @@ class Tile(QWidget):
         direction = "Ausgang" if self.c.kind in OUTPUT_KINDS else "Eingang"
         pin = boards.get(self.board.profile.board).pin_label(self.c.pin)
         s = f"{direction} {pin} · {KINDS.get(self.c.kind, self.c.kind).replace('Eingang ', '')}"
-        if self.c.hotkey:
+        if self.role in ("assign", "setreset"):
+            s += " · Logik"
+        elif self.c.hotkey:
             s += f" · Taste {self.c.hotkey}"
         return s
 
@@ -339,7 +347,7 @@ class PwmTile(Tile):
             "QSlider { background: transparent; min-height: 28px; }"
             f"QSlider::sub-page:horizontal {{ background: {col}; border-radius: 1px; }}")
         self.slider.valueChanged.connect(self._slider_moved)
-        self.slider.setEnabled(self.live)
+        self.slider.setEnabled(self.live and self.interactive)
         self.slider.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, self.edit)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(18, 0, 18, 12)
@@ -361,7 +369,7 @@ class PwmTile(Tile):
 
     def set_live(self, b):
         super().set_live(b)
-        self.slider.setEnabled(b)
+        self.slider.setEnabled(b and self.interactive)
 
     def _slider_moved(self, pct):
         self._pending = round(pct * 255 / 100)
@@ -523,6 +531,7 @@ class Board(QWidget):
         self.values: dict[str, int] = {}
         self.cards: dict[str, tuple[str, str]] = {}  # RFID-Element -> (UID, Uhrzeit)
         self.last_card = ""  # Name bzw. UID, für den Platzhalter {karte}
+        self.logic_roles: dict[str, str] = {}  # Element-ID -> Rolle in der Logik
         self.live = False
         self.edit = False
         self.tile_h = 130
@@ -576,6 +585,10 @@ class Board(QWidget):
         self.tiles = {}
         if not self.profile:
             return
+        try:
+            self.logic_roles = compile_logic(self.profile).roles
+        except LogicError:
+            self.logic_roles = {}  # fehlerhafte Logik läuft nicht
         self.normalize()
         cols = self.profile.columns
         rows = max((c.row + c.h for c in self.profile.controls), default=0)

@@ -11,6 +11,7 @@ from . import boards, i2c
 from .auth import NewPasswordDialog
 from .config import (I2C_KINDS, INPUT_KINDS, KINDS, OUTPUT_KINDS, SWATCHES, AppConfig, Control,
                      Profile)
+from .logic import uses_clock
 from .icons import PICTOGRAMS, import_image, paint_symbol
 from .theme import color as theme_color
 
@@ -463,7 +464,7 @@ class ControlDialog(QDialog):
         """Belegte Pins. Gibt es I²C-Geräte, sind auch SDA und SCL vergeben."""
         others = [o for o in self.profile.controls if o.id != self.orig_id]
         users = {o.pin: o.name for o in others if o.kind not in I2C_KINDS}
-        if any(o.kind in I2C_KINDS for o in others):
+        if any(o.kind in I2C_KINDS for o in others) or uses_clock(self.profile):
             users.setdefault(self.board.sda, "I²C-Bus")
             users.setdefault(self.board.scl, "I²C-Bus")
         return users

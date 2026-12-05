@@ -1,6 +1,7 @@
 import copy
 import json
 import time
+from datetime import datetime
 from dataclasses import fields
 
 from PySide6.QtCore import QByteArray, QEvent, Qt, QTimer
@@ -10,12 +11,14 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QFileD
                                QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
                                QScrollArea, QToolButton, QVBoxLayout, QWidget)
 
-from . import __version__, boards, i2c
+from . import __version__, boards, i2c, logic
 from .auth import LoginDialog, NewPasswordDialog, has_password
 from .config import I2C_KINDS, OUTPUT_KINDS, AppConfig, Control, Profile, new_id
 from .editor import ControlDialog, SettingsDialog
 from .flash import FlashDialog
 from .icons import export_images, icon, import_images
+from .logic_editor import LogicEditor
+from .logic_sync import LogicSync
 from .serial_link import FIRMWARE_VERSION, SerialLink
 from .theme import apply_theme, color, current as current_theme, make_icon
 from .tiles import Board
@@ -33,6 +36,12 @@ class MainWindow(QMainWindow):
         self._fw_board: boards.BoardType | None = None  # was der verbundene Arduino meldet
         self._flashing = False
         self._i2c_ok = False  # Firmware kann I²C
+        self._logic_ok = False  # Firmware kann Logik
+        self._program = logic.Program()  # Logik des aktiven Profils
+        self._on_device = False  # genau dieses Programm läuft auf dem Arduino
+        self._clock_wanted = False
+        self._logic_editor: LogicEditor | None = None
+        self.sync = LogicSync(self.link, self)
         self._shown: dict[tuple[int, int], str] = {}  # (Adresse, Zeile) -> zuletzt gesendeter Text
         self._held: dict[int, Control] = {}
         self._ports: list[tuple[str, str]] = []
@@ -101,6 +110,11 @@ class MainWindow(QMainWindow):
         L.device_error.connect(self._on_device_error)
         L.card.connect(self._on_card)
         L.i2c_status.connect(self._on_i2c_status)
+        L.clock.connect(self._on_clock)
+        self.sync.compared.connect(self._on_logic_compared)
+        self.sync.failed.connect(self._on_logic_failed)
+        self.sync.progress.connect(
+            lambda i, n: self.statusBar().showMessage(f"Logik wird übertragen … {i}/{n}", 4000))
         L.failsafe.connect(lambda: self.statusBar().showMessage("Arduino hat den Failsafe ausgelöst", 6000))
         L.failsafe.connect(self._shown.clear)  # Displays danach neu beschreiben
 
@@ -177,6 +191,9 @@ class MainWindow(QMainWindow):
         pbtn.clicked.connect(lambda: self._require_admin() and
                              menu.popup(pbtn.mapToGlobal(pbtn.rect().bottomLeft())))
 
+        self.logic_btn = QPushButton("Logik")
+        self.logic_btn.setToolTip("Logik und Timer, die auf dem Arduino laufen")
+        self.logic_btn.clicked.connect(self._edit_logic)
         self.edit_btn = QPushButton("Bearbeiten")
         self.edit_btn.setMinimumWidth(118)
         self.edit_btn.setCheckable(True)
@@ -197,7 +214,7 @@ class MainWindow(QMainWindow):
         for w in (lab, self.profile_combo, pbtn):
             h.addWidget(w)
         h.addSpacing(2)
-        for w in (self.edit_btn, self.log_btn, settings, self.theme_btn, self.role_btn):
+        for w in (self.logic_btn, self.edit_btn, self.log_btn, settings, self.theme_btn, self.role_btn):
             h.addWidget(w)
         return bar
 
@@ -207,6 +224,7 @@ class MainWindow(QMainWindow):
         self.refresh_btn.setIcon(icon("neu_laden", text))
         self.profile_btn.setIcon(icon("mehr", text))
         self.settings_btn.setIcon(icon("zahnrad", text))
+        self.logic_btn.setIcon(icon("logik", text))
         self.log_btn.setIcon(icon("protokoll", text))
         dark = current_theme() == "dark"
         self.theme_btn.setIcon(icon("sonne" if dark else "mond", text))
@@ -353,10 +371,12 @@ class MainWindow(QMainWindow):
     def _on_ready(self, ver: str, fw_board: str):
         self._fw_board = boards.by_fw_name(fw_board)
         self._i2c_ok = ver.isdigit() and int(ver) >= i2c.MIN_FIRMWARE
+        self._logic_ok = ver.isdigit() and int(ver) >= logic.MIN_FIRMWARE
+        self._on_device = False
         self._set_pill("on", "Verbunden")
         self.connect_btn.setText("Trennen")
         self.board.set_live(True)
-        if not self._configure_all():
+        if not self._configure_all(trusted=False):
             return
         if ver != FIRMWARE_VERSION:
             self.statusBar().showMessage(
@@ -366,6 +386,7 @@ class MainWindow(QMainWindow):
 
     def _on_closed(self, reason: str):
         self._release_held()
+        self._on_device = False
         self._set_pill("off", "Getrennt")
         self.connect_btn.setText("Verbinden")
         self.board.set_live(False)
@@ -385,6 +406,8 @@ class MainWindow(QMainWindow):
         return on ^ int(c.inverted)
 
     def _configure_control(self, c: Control):
+        if self._logic_ok and c.id in self._program.roles:
+            return  # den Pin richtet die Logik selbst ein
         send = self.link.send
         inv = int(c.inverted)
         if c.kind in I2C_KINDS:
@@ -419,7 +442,7 @@ class MainWindow(QMainWindow):
 
     def _release_control(self, c: Control):
         """Gerät bzw. Pin eines entfernten oder geänderten Elements freigeben."""
-        if not self.link.is_ready:
+        if not self.link.is_ready or c.id in self._program.roles:
             return
         if c.kind not in I2C_KINDS:
             self.link.send(f"MODE {c.pin} NONE")
@@ -455,7 +478,12 @@ class MainWindow(QMainWindow):
         else:
             self._on_device_error(f"I²C-Gerät 0x{address:02X} antwortet nicht – Verkabelung und Adresse prüfen.")
 
-    def _configure_all(self) -> bool:
+    def _configure_all(self, trusted: bool = True) -> bool:
+        """Arduino passend zum Profil einrichten.
+
+        trusted: Die Änderung kommt von einem Admin in dieser App; ein anderes Logikprogramm auf dem
+        Arduino darf dann ohne Rückfrage ersetzt werden.
+        """
         if not self.link.is_ready:
             return False
         wanted = boards.get(self.profile.board)
@@ -468,13 +496,162 @@ class MainWindow(QMainWindow):
             self.link.close("Falscher Arduino-Typ", safe=True)
             QTimer.singleShot(0, lambda: QMessageBox.warning(self, "Falscher Arduino-Typ", message))
             return False
+        self._on_device = False
+        self._program, problem = self._compile()
+        if not self._logic_ok:
+            self.sync.cancel()
+            self._apply_config()
+            if self.profile.logic:
+                self.statusBar().showMessage("Logik braucht neue Firmware: Einstellungen → Firmware aufspielen.", 8000)
+            return True
+        if problem:
+            self._on_device_error(f"Logik ist nicht aktiv: {problem}")
+        self._trusted = trusted
+        self.sync.query(self._program)
+        return True
+
+    def _compile(self) -> tuple[logic.Program, str]:
+        try:
+            return logic.compile_logic(self.profile), ""
+        except logic.LogicError as e:
+            return logic.Program(), str(e)
+
+    def _apply_config(self):
+        """Pins und Geräte einrichten. Pins einer laufenden Logik lässt RESET unangetastet."""
         self._shown.clear()
         self.link.send("RESET")
         self.link.send(f"TIMEOUT {self.cfg.timeout_ms}")
         for c in self.profile.controls:
             self._configure_control(c)
         self.link.send("GET")
-        return True
+
+    # =============================================================== logik
+    def _on_logic_compared(self, same: bool, device_count: int):
+        if same:
+            self._apply_config()
+            self._logic_ready()
+            return
+        if device_count and not self._trusted:
+            # erst nach dem Signal fragen, sonst läuft der Dialog mitten im Lesen der Schnittstelle
+            QTimer.singleShot(0, self._ask_replace_logic)
+            return
+        self._replace_logic()
+
+    def _ask_replace_logic(self):
+        if not self.link.is_ready:
+            return
+        self._release_held()
+        box = QMessageBox(QMessageBox.Icon.Question, "Logik auf dem Arduino",
+                          "Auf dem Arduino läuft ein anderes Logikprogramm als im Profil "
+                          f"„{self.profile.name}“.\n\nErsetzen darf es nur ein Admin.", parent=self)
+        replace = box.addButton("Ersetzen", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Trennen", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if not self.link.is_ready:
+            return
+        if box.clickedButton() is replace and self._require_admin():
+            if self.link.is_ready:
+                self._replace_logic()
+        else:
+            self.link.close("Getrennt – die Logik auf dem Arduino läuft unverändert weiter", safe=True)
+
+    def _replace_logic(self):
+        program = self._program
+
+        def cleared():
+            self._apply_config()
+            if len(program):
+                self.sync.upload(program, uploaded)
+            else:
+                self._logic_ready()
+
+        def uploaded():
+            self.link.send("GET")
+            self.statusBar().showMessage("Logik läuft auf dem Arduino", 5000)
+            self._logic_ready()
+
+        self.sync.clear(cleared)
+
+    def _logic_ready(self):
+        self._on_device = True
+        if self._program.uses_clock:
+            self._clock_wanted = True
+            self.link.send("CLK")
+        if self._logic_editor:
+            self._logic_editor.refresh_online()
+
+    def _on_logic_failed(self, message: str):
+        self._on_device_error(message)
+        self._program = logic.Program()
+        self._apply_config()
+
+    def _set_clock(self):
+        now = datetime.now()
+        self.link.send(f"CLK SET {now.year % 100} {now.month} {now.day} {now.hour} {now.minute} {now.second}", 20)
+
+    def _on_clock(self, day: str, clock: str, valid: bool):
+        wanted, self._clock_wanted = self._clock_wanted, False
+        if self._logic_editor:
+            self._logic_editor.show_clock(day, clock, valid)
+        if not wanted:
+            return
+        if not day:
+            self._on_device_error("Keine Uhr DS3231 gefunden – die Zeitschaltuhr bleibt aus.")
+            return
+        try:
+            off = abs((datetime.fromisoformat(f"{day} {clock}") - datetime.now()).total_seconds())
+        except ValueError:
+            off = None
+        if not valid or off is None or off > 30:
+            self._set_clock()  # auch nach Sommer-/Winterzeit
+            self.statusBar().showMessage("Uhr am Arduino wurde nach dem PC gestellt", 6000)
+
+    def _edit_logic(self):
+        if not self._require_admin():
+            return
+        self._release_held()
+        self._logic_editor = LogicEditor(self, self.profile)
+        try:
+            self._logic_editor.exec()
+        finally:
+            self._logic_editor = None
+            if self.link.is_ready and self._logic_ok:
+                self.link.send("LG MON 0")
+
+    def apply_logic(self, blocks: list):
+        """Aus dem Logik-Editor: speichern und auf den Arduino übertragen."""
+        self.profile.logic = copy.deepcopy(blocks)
+        self._save_now()
+        self.board.rebuild()
+        if self.link.is_ready:
+            self._configure_all()
+
+    @property
+    def logic_supported(self) -> bool:
+        return self._logic_ok
+
+    def logic_state(self) -> tuple[str, logic.Program | None]:
+        """(Hinweis, laufendes Programm) für den Logik-Editor."""
+        if not self.link.is_ready:
+            return "Nicht verbunden – Änderungen werden beim nächsten Verbinden übertragen.", None
+        if not self._logic_ok:
+            return "Der Arduino braucht neue Firmware: Einstellungen → Firmware aufspielen.", None
+        if self.sync.busy:
+            return "Übertrage …", None
+        if not self._on_device:
+            return "Auf dem Arduino läuft die Logik nicht.", None
+        if not len(self._program):
+            return "Verbunden – keine Logik auf dem Arduino.", self._program
+        return "Online: Die Logik läuft auf dem Arduino. Grün = AN.", self._program
+
+    def set_clock_from_pc(self):
+        if self.link.is_ready and self._logic_ok:
+            self._set_clock()
+
+    def _logic_changed(self) -> bool:
+        """Passt das Programm auf dem Arduino noch zum Profil? Wenn nicht, alles neu einrichten."""
+        program, _ = self._compile()
+        return program.records != self._program.records or program.roles != self._program.roles
 
     # ============================================================= actions
     def _on_action(self, c: Control, kind: str, value: int):
@@ -484,7 +661,8 @@ class MainWindow(QMainWindow):
         if kind == "set":
             if value and c.group:
                 for o in self.profile.controls:
-                    if o is not c and o.group == c.group and o.kind in OUTPUT_KINDS and self.board.values.get(o.id):
+                    if o is not c and o.group == c.group and o.kind in OUTPUT_KINDS and self.board.values.get(o.id) \
+                            and self.board.logic_roles.get(o.id) != "assign":
                         if o.kind == "pwm":
                             self.link.send(f"PWM {o.pin} {255 if o.inverted else 0}")
                         else:
@@ -493,7 +671,8 @@ class MainWindow(QMainWindow):
         elif kind == "pulse":
             if c.group:
                 for o in self.profile.controls:
-                    if o is not c and o.group == c.group and o.kind in ("toggle", "momentary") and self.board.values.get(o.id):
+                    if o is not c and o.group == c.group and o.kind in ("toggle", "momentary") and self.board.values.get(o.id) \
+                            and self.board.logic_roles.get(o.id) != "assign":
                         self.link.send(f"SET {o.pin} {int(o.inverted)}")
             self.link.send(f"PULSE {c.pin} {c.pulse_ms} {1 ^ inv}")
         elif kind == "pwm":
@@ -547,9 +726,19 @@ class MainWindow(QMainWindow):
         if dlg.exec() != ControlDialog.DialogCode.Accepted:
             return
         if dlg.deleted:
+            using = [b for b in self.profile.logic if b["ref"] == c.id]
+            if using and QMessageBox.question(
+                    self, "Element löschen",
+                    f"„{c.name}“ wird in der Logik verwendet. Die {len(using)} betroffenen Bausteine werden "
+                    "mit gelöscht. Fortfahren?") != QMessageBox.StandardButton.Yes:
+                return
+            for b in using:
+                logic.remove_block(self.profile.logic, b["id"])
             self.profile.controls.remove(c)
             self.board.values.pop(c.id, None)
             self._release_control(old)
+            if self.link.is_ready and self._logic_changed():
+                self._configure_all()
         else:
             kind_changed = dlg.c.kind != c.kind
             self._apply_edit(c, dlg.c)
@@ -557,9 +746,12 @@ class MainWindow(QMainWindow):
                 c.state = 0
                 self.board.values.pop(c.id, None)
             if self.link.is_ready:
-                if (old.pin, old.address, old.kind) != (c.pin, c.address, c.kind):
-                    self._release_control(old)
-                self._configure_control(c)
+                if self.profile.logic and self._logic_changed():
+                    self._configure_all()
+                else:
+                    if (old.pin, old.address, old.kind) != (c.pin, c.address, c.kind):
+                        self._release_control(old)
+                    self._configure_control(c)
         self._schedule_save()
         self.board.rebuild()
 
@@ -583,7 +775,10 @@ class MainWindow(QMainWindow):
         if not self.board.fits(new):
             new.w, new.h = 1, 1
         if self.link.is_ready:
-            self._configure_control(new)
+            if self.profile.logic and self._logic_changed():
+                self._configure_all()
+            else:
+                self._configure_control(new)
         self._schedule_save()
         self.board.rebuild()
 
@@ -770,9 +965,13 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Import fehlgeschlagen", str(e))
             return
         p.name = self.cfg.unique_name(p.name)
+        renamed = {}
         for c in p.controls:
-            c.id = new_id()
+            old_id, c.id = c.id, new_id()
+            renamed[old_id] = c.id
             c.icon = mapping.get(c.icon, c.icon)
+        for b in p.logic:
+            b["ref"] = renamed.get(b["ref"], "")
         self.cfg.profiles.append(p)
         self._switch_profile(p.name)
 

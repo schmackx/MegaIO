@@ -5,7 +5,7 @@ import time
 from PySide6.QtCore import QIODevice, QObject, Qt, QTimer, Signal
 from PySide6.QtSerialPort import QSerialPort, QSerialPortInfo
 
-FIRMWARE_VERSION = "3"  # muss zu FW_VERSION in MegaIO.ino passen
+FIRMWARE_VERSION = "4"  # muss zu FW_VERSION in MegaIO.ino passen
 ARDUINO_VIDS = {0x2341, 0x2A03, 0x1A86, 0x10C4, 0x0403}  # Arduino, CH340, CP210x, FTDI
 
 
@@ -27,6 +27,11 @@ class SerialLink(QObject):
     i2c_done = Signal()
     i2c_status = Signal(int, bool)  # Adresse, antwortet
     card = Signal(str)  # UID der RFID-Karte
+    lg_info = Signal(bool, int, int)  # Logik läuft, Anzahl Bausteine, Prüfsumme
+    lg_ok = Signal(str)
+    lg_error = Signal(str)
+    lg_values = Signal(str)  # Zustände der Bausteine als Hex
+    clock = Signal(str, str, bool)  # Datum, Uhrzeit, gültig; Datum "" = keine Uhr
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -88,7 +93,8 @@ class SerialLink(QObject):
         if not self.port.open(QIODevice.OpenModeFlag.ReadWrite):
             self.device_error.emit(f"Port {name} lässt sich nicht öffnen: {self.port.errorString()}")
             return False
-        self.port.setDataTerminalReady(True)
+        # DTR aus lassen: sonst startet der Arduino beim Verbinden neu und die Logik verliert ihren Zustand
+        self.port.setDataTerminalReady(False)
         self._buf.clear()
         self._queue.clear()
         self.is_ready = False
@@ -96,7 +102,7 @@ class SerialLink(QObject):
         self._pause_until = 0.0
         self._last_rx = time.monotonic()
         self._flush_t.start()
-        self._hello_t.start(1800)  # Mega macht beim Öffnen einen Reset
+        self._hello_t.start(1800)  # manche Systeme starten den Arduino beim Öffnen trotzdem neu
         self.opened.emit(name)
         return True
 
@@ -148,6 +154,10 @@ class SerialLink(QObject):
         if self._hello_tries > 6:
             self.close("Keine Antwort vom Arduino – ist die MegaIO-Firmware aufgespielt?")
             return
+        if self._hello_tries == 3:  # keine Antwort: Arduino doch neu starten
+            self.port.setDataTerminalReady(True)
+            self._hello_t.start(1800)
+            return
         self.send("HELLO")
         self._hello_t.start(1000)
 
@@ -171,7 +181,8 @@ class SerialLink(QObject):
         cmd = parts[0]
         if cmd == "PONG":
             return
-        self.rx.emit(s)
+        if cmd != "LV":  # Online-Werte der Logik würden das Protokoll fluten
+            self.rx.emit(s)
         if cmd == "READY":
             self.is_ready = True
             self._hello_t.stop()
@@ -197,6 +208,20 @@ class SerialLink(QObject):
                 self.i2c_status.emit(int(parts[1]), cmd == "I2COK")
             elif cmd == "CARD":
                 self.card.emit(parts[1])
+            elif cmd == "LG":
+                if parts[1] == "INFO":
+                    self.lg_info.emit(parts[2] == "1", int(parts[3]), int(parts[4]))
+                elif parts[1] == "OK":
+                    self.lg_ok.emit(parts[2])
+                else:
+                    self.lg_error.emit(" ".join(parts[2:]))
+            elif cmd == "LV":
+                self.lg_values.emit(parts[1])
+            elif cmd == "CLOCK":
+                if parts[1] == "NONE":
+                    self.clock.emit("", "", False)
+                else:
+                    self.clock.emit(parts[1], parts[2], parts[3] == "1")
             elif cmd == "FAILSAFE":
                 self.failsafe.emit()
             elif cmd == "ERR":

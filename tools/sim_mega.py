@@ -17,6 +17,7 @@ tty.setraw(slave)
 print("Simulierter Mega auf:", os.ttyname(slave), flush=True)
 
 mode, val, fs, pulse = {}, {}, {}, {}
+program, stored = {}, [0, 0]  # Logikbausteine; Anzahl und Prüfsumme (wird nicht ausgeführt)
 timeout_ms, last_rx, fs_active = 0, time.time(), False
 
 
@@ -31,7 +32,7 @@ def handle(line):
     if cmd == "PING":
         out("PONG")
     elif cmd == "HELLO":
-        out("READY MEGAIO 3 MEGA")
+        out("READY MEGAIO 4 MEGA")
     elif cmd == "RESET":
         mode.clear(); val.clear(); fs.clear(); pulse.clear()
     elif cmd == "TIMEOUT":
@@ -59,6 +60,17 @@ def handle(line):
         if a[1] != "OFF":
             out(f"I2COK {a[1]} 0")
             out("CARD DEADBEEF")
+    elif cmd == "LG":
+        if a[1] == "INFO":
+            out(f"LG INFO {int(stored[0] > 0)} {stored[0]} {stored[1]} 64")
+        elif a[1] == "CLR":
+            program.clear(); stored[:] = [0, 0]; out("LG OK C")
+        elif a[1] == "B":
+            program[int(a[2])] = a[3]; out(f"LG OK {a[2]}")
+        elif a[1] == "END":
+            stored[:] = [int(a[2]), int(a[3])]; out("LG OK E")
+    elif cmd == "CLK":
+        out(time.strftime("CLOCK %Y-%m-%d %H:%M:%S 1"))
     elif cmd == "FS":
         fs[p] = int(a[2])
     elif cmd == "SET":
@@ -79,7 +91,7 @@ def failsafe():
     out("FAILSAFE")
 
 
-out("READY MEGAIO 3 MEGA")
+out("READY MEGAIO 4 MEGA")
 buf, t_in, t_a = b"", time.time(), time.time()
 while True:
     r, _, _ = select.select([master], [], [], 0.02)

@@ -71,14 +71,17 @@ class Profile:
     columns: int = 4
     controls: list[Control] = field(default_factory=list)
     board: str = "mega"  # Schlüssel aus boards.BOARDS
+    logic: list = field(default_factory=list)  # Bausteine der Logik, siehe logic.py
 
     def to_dict(self) -> dict:
         return {"name": self.name, "columns": self.columns, "board": self.board,
-                "controls": [asdict(c) for c in self.controls]}
+                "controls": [asdict(c) for c in self.controls], "logic": self.logic}
 
     @staticmethod
     def from_dict(d: dict) -> "Profile":
+        from .logic import clean  # logic.py baut auf diesem Modul auf
         return Profile(name=d.get("name", "Profil"), columns=int(d.get("columns", 4)),
+                       logic=clean(d.get("logic", [])),
                        board=str(d.get("board", "mega")),
                        controls=[Control.from_dict(c) for c in d.get("controls", [])])
 

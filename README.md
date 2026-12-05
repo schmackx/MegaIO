@@ -13,7 +13,7 @@ Mit dieser Desktop-App (Windows und Linux) schaltest du die Ausgänge eines Ardu
 ## 1. Firmware aufspielen
 **Aus der App (empfohlen):** Port wählen → **Einstellungen** (Zahnrad) → **Arduino-Typ** wählen → **Firmware aufspielen …**. Beim Nano probiert die App beide Bootloader (neu und alt). Das vorhandene Programm auf dem Arduino wird überschrieben.
 
-**Mit der Arduino IDE:** Öffne `firmware/MegaIO/MegaIO.ino`, wähle Board und Port und klicke auf **Hochladen**. Test im Seriellen Monitor (115200 Baud, „Neue Zeile“): `HELLO` gibt z. B. `READY MEGAIO 2 MEGA` zurück.
+**Mit der Arduino IDE:** Öffne `firmware/MegaIO/MegaIO.ino`, wähle Board und Port und klicke auf **Hochladen**. Test im Seriellen Monitor (115200 Baud, „Neue Zeile“): `HELLO` gibt z. B. `READY MEGAIO 4 MEGA` zurück.
 
 ## Arduino-Typen
 | Typ | Digital | Analog | PWM |
@@ -69,6 +69,27 @@ Die App startet immer in der Rolle **Benutzer**. Zum Umstellen musst du dich als
 
 In der App: **Bearbeiten** → **+** → **I²C-Gerät**. **Geräte suchen** zeigt die gefundenen Adressen (Arduino muss verbunden sein). Auf Displays kannst du Platzhalter verwenden: `{zeit}`, `{datum}`, `{karte}` und den Namen eines Elements, z. B. `{Lampe}`. Beim Verbindungsverlust zeigen die Displays „Keine Verbindung“. Der RFID-Leser zeigt aufgelegte Karten an; Kartennummern sind kopierbar und kein sicherer Schlüssel.
 
+## Logik und Timer (Funktionsplan)
+Oben auf **Logik** (nur Admin) baust du einfache Steuerungen aus Bausteinen, ähnlich wie ein FUP-Programm. Die Logik **läuft auf dem Arduino**: auch ohne PC, nach dem Aus- und Einschalten startet sie von selbst. Mit **Übernehmen** wird sie übertragen; ist die App verbunden, leuchten aktive Signale grün.
+
+1. Lege zuerst auf der Hauptseite die Elemente an (Eingänge, Ausgänge).
+2. Wähle im Logik-Fenster eine **Vorlage** (z. B. Treppenlicht) oder einzelne Bausteine.
+3. Ziehe vom Ausgang **Q** eines Bausteins auf einen Eingang. Ein Klick auf den Eingang negiert ihn, ein Rechtsklick löst die Verbindung.
+
+| Gruppe | Bausteine |
+|---|---|
+| Signale | Eingang, Analogwert (Vergleich mit Hysterese), Ausgangszustand, Zeitschaltuhr |
+| Verknüpfen | UND, ODER, XOR, SR- und RS-Speicher, Flanke ↑/↓, Stromstoß, Zähler |
+| Zeit | Einschaltverzögerung (TON), Nachlauf (TOF), Impuls/Countdown (TP), Blinker/Takt |
+| Ausgänge | Ausgang = (folgt immer der Logik), Setzen S, Rücksetzen R (Kachel bleibt bedienbar) |
+
+- **Läuft ohne PC weiter** (je Ausgangsbaustein, Vorgabe an): Ohne Haken gilt bei getrennter Verbindung der Failsafe des Elements.
+- Mega: bis zu 64 Bausteine, Uno und Nano: bis zu 20.
+- Beim Verbinden vergleicht die App das Programm. Ist auf dem Arduino ein anderes gespeichert, fragt sie nach; ersetzen darf es nur ein Admin.
+- Ein Profil ohne Logik löscht beim Übernehmen das Programm auf dem Arduino.
+- **Zeitschaltuhr:** braucht eine Uhr **DS3231** am I²C-Bus (VCC → 5V, GND, SDA, SCL; 32K und SQW bleiben frei). Die App stellt sie beim Verbinden nach dem PC, auch nach einer Sommer-/Winterzeit-Umstellung. Ohne gültige Uhr bleibt der Baustein aus.
+- **Batterie:** Viele DS3231-Module laden die Knopfzelle. Dann darf nur ein Akku (LIR2032) hinein, keine CR2032.
+
 ## Element-Typen
 | Typ | Funktion |
 |---|---|
@@ -82,11 +103,12 @@ In der App: **Bearbeiten** → **+** → **I²C-Gerät**. **Geräte suchen** zei
 Für jedes Element wählst du zuerst **Ausgang** oder **Eingang**. Das Symbol ist ein mitgeliefertes Piktogramm, ein eigenes Bild (PNG, JPG, SVG …) oder ein Emoji; eigene Bilder werden beim Profil-Export mitgenommen. Außerdem stellst du ein: Name, Farbe, Beschriftung für AN und AUS, Logik invertieren (für Low-aktive Relais), Failsafe (aus, an oder unverändert), Zustand nach Neustart wiederherstellen, Verriegelungsgruppe, Tastenkürzel und Größe (1–4 × 1–4 Kacheln).
 
 ## Sicherheit
-- **Failsafe:** Die App schickt alle 500 ms ein Lebenszeichen. Kommt länger als die eingestellte Zeit (Standard 2 s) keines an, schaltet der Arduino jeden Ausgang auf seinen Failsafe-Zustand. Beim Trennen und Schließen der App passiert das sofort.
+- **Failsafe:** Die App schickt alle 500 ms ein Lebenszeichen. Kommt länger als die eingestellte Zeit (Standard 2 s) keines an, schaltet der Arduino jeden Ausgang auf seinen Failsafe-Zustand. Beim Trennen und Schließen der App passiert das sofort. **Ausnahme:** Ausgänge der Logik mit „Läuft ohne PC weiter“ schalten weiter.
 - Die Pins D0 und D1 sind gesperrt, weil der Mega sie für die USB-Verbindung braucht.
 - Die App lässt keinen Pin doppelt vergeben.
 - Ein Mega-Pin liefert nur etwa 20 mA. Größere Lasten schließt du über Relaismodule oder MOSFETs an.
-- Beim Verbinden startet der Mega neu. Für einen kurzen Moment sind die Pins dann hochohmig, bis die App sie konfiguriert. Die meisten Relaismodule bleiben dabei aus.
+- Beim Verbinden startet die App den Arduino nicht neu, damit die Logik ihren Zustand behält. Nur wenn er nicht antwortet (oder das Betriebssystem es erzwingt), startet er neu; dann sind die Pins kurz hochohmig und Speicher und Zeiten der Logik beginnen von vorn.
+- Eine gespeicherte Logik schaltet Ausgänge direkt nach dem Einschalten. Prüfe vor dem Umverdrahten, was gespeichert ist.
 
 ## Ohne Hardware testen (nur Linux/macOS)
 ```bash
@@ -128,5 +150,7 @@ Die App sendet zeilenweise Text mit 115200 Baud:
 - `SET p 0|1`, `PWM p 0..255`, `PULSE p ms lvl`
 - `FS p -1|0|1`, `TIMEOUT ms`, `RESET`, `SAFE`, `GET`, `PING`, `HELLO`
 - I²C: `I2C SCAN`, `DSP adr LCD sp z|OLED|OFF`, `TXT adr zeile text`, `NFC adr|OFF`
+- Logik: `LG INFO`, `LG CLR`, `LG B nr <32 Hexzeichen>`, `LG END anzahl crc`, `LG MON 0|1` (jede Zeile erst nach der Bestätigung senden; Aufbau eines Bausteins siehe `app/logic.py`)
+- Uhr: `CLK`, `CLK SET jj mm tt hh mi ss`
 
-Der Arduino meldet zurück: `S p v` (digital), `P p v` (PWM), `IN p v`, `A p v`, `FAILSAFE`, `I2C adr` / `I2C END`, `I2COK adr 0`, `I2CERR adr 0`, `CARD uid`, `ERR …`
+Der Arduino meldet zurück: `S p v` (digital), `P p v` (PWM), `IN p v`, `A p v`, `FAILSAFE`, `I2C adr` / `I2C END`, `I2COK adr 0`, `I2CERR adr 0`, `CARD uid`, `LG INFO läuft anzahl crc max`, `LG OK x`, `LG ERR text`, `LV hex`, `CLOCK datum zeit gültig` / `CLOCK NONE`, `ERR …`
