@@ -47,6 +47,12 @@
     A <p> <v>     Analogwert 0..1023
     FAILSAFE      Failsafe wurde ausgelöst
     VM <maske>    Software-Eingänge (Bit je Eingang)
+  Treiberpakete (nur in einer Firmware, die die App mit Paketen übersetzt hat):
+    DRV USE <nr 0..3> <id> <adr>         Gerät einrichten -> DRVOK nr / DRVERR nr
+    Meldungen: DV <nr> <wert> <zahl> (Messwert) bzw. DV <nr> <wert> - (nicht lesbar)
+  Lauftext (nur LCD, der Arduino schiebt selbst, auch ohne App):
+    SCS <adr> <ms>                       Zeit je Schritt
+    SCR <adr> <zeile> <länge> <ab> <text>  Teilstück eines Lauftextes; "TXT" beendet ihn
     CARD <uid>    RFID-Karte gelesen (Hex)
     I2COK <adr> 0     Gerät antwortet
     I2CERR <adr> 0    Gerät antwortet nicht
@@ -55,10 +61,13 @@
 */
 
 #include <Wire.h>
+#ifdef MEGAIO_DRIVERS
+  #include "megaio_treiber.h"  // zusätzliche I²C-Module aus Treiberpaketen
+#endif
 #include <avr/eeprom.h>
 #include <util/crc16.h>
 
-#define FW_VERSION "6"
+#define FW_VERSION "7"
 
 #if defined(ARDUINO_AVR_MEGA2560) || defined(ARDUINO_AVR_MEGA)
   #define BOARD_NAME "MEGA"
@@ -279,6 +288,83 @@ void setRow(Display &d, uint8_t row, const char *text) {
   d.dirty |= (uint8_t)(1 << row);
 }
 
+// ---- Lauftext: liegt in den Textzeilen, die ein LCD nicht braucht (kostet kein zusätzliches RAM)
+// Aufbau: 4 Längen (je Zeile, 0 = kein Lauftext), Schrittzeit/20 ms, letzter Schritt, dann die Texte
+const uint8_t SC_HDR = 6;
+
+uint8_t scPool(const Display &d) { return d.rows <= 4 ? (DISP_ROWS - d.rows) * DISP_COLS - SC_HDR : 0; }
+uint8_t *scBase(Display &d) { return (uint8_t *)d.text[d.rows]; }
+
+uint8_t scOffset(Display &d, uint8_t row) {
+  uint8_t n = 0;
+  for (uint8_t r = 0; r < row; r++) n += scBase(d)[r];
+  return n;
+}
+
+// Länge des Lauftextes einer Zeile ändern, die folgenden Texte rücken nach
+bool scResize(Display &d, uint8_t row, uint8_t len) {
+  uint8_t *b = scBase(d);
+  uint8_t total = scOffset(d, 4), off = scOffset(d, row), old = b[row];
+  if ((uint16_t)total - old + len > scPool(d)) return false;
+  uint8_t *at = b + SC_HDR + off;
+  memmove(at + len, at + old, total - off - old);
+  if (len > old) memset(at + old, ' ', len - old);
+  b[row] = len;
+  return true;
+}
+
+// Sichtbaren Ausschnitt in die Displayzeilen kopieren; am Anfang bleibt der Text drei Schritte stehen
+void scDraw(Display &d, unsigned long now) {
+  uint8_t *b = scBase(d);
+  unsigned long step = now / (b[4] * 20UL);
+  b[5] = (uint8_t)step;
+  const char *text = (const char *)b + SC_HDR;
+  for (uint8_t r = 0; r < d.rows; r++) {
+    uint8_t len = b[r];
+    if (!len) continue;
+    uint8_t loop = len + 3, start = 0;
+    if (len > d.cols) {
+      uint8_t k = step % (loop + 3);
+      if (k > 3) start = k - 3;
+    }
+    for (uint8_t c = 0; c < d.cols; c++) {
+      uint8_t i = (uint8_t)((start + c) % loop);
+      d.text[r][c] = i < len ? text[i] : ' ';
+    }
+    d.dirty |= (uint8_t)(1 << r);
+    text += len;
+  }
+}
+
+void scrollTask(unsigned long now) {
+  for (uint8_t i = 0; i < MAX_DISP; i++) {
+    Display &d = disp_[i];
+    if (d.type == D_NONE || !scPool(d) || !scOffset(d, 4)) continue;
+    if ((uint8_t)(now / (scBase(d)[4] * 20UL)) != scBase(d)[5]) scDraw(d, now);
+  }
+}
+
+// "SCS <adr> <ms>" bzw. "SCR <adr> <zeile> <länge> <ab> <text>" (s zeigt hinter "SC")
+void handleScroll(const char *s) {
+  char kind = *s;
+  char *end;
+  uint8_t addr = strtoul(s + 1, &end, 10);
+  Display *d = findDisplay(addr);
+  if (!d || !scPool(*d)) return;
+  if (kind == 'S') {
+    unsigned long ms = strtoul(end, &end, 10);  // erst lesen: constrain() wertet sein Argument mehrfach aus
+    scBase(*d)[4] = constrain(ms / 20, 10UL, 250UL);
+    return;
+  }
+  uint8_t row = strtoul(end, &end, 10), len = strtoul(end, &end, 10), from = strtoul(end, &end, 10);
+  if (*end == ' ') end++;
+  if (row >= d->rows) return;
+  if (scBase(*d)[row] != len && !scResize(*d, row, len)) { err(F("Lauftext zu lang")); return; }
+  char *at = (char *)scBase(*d) + SC_HDR + scOffset(*d, row);
+  for (uint8_t i = from; i < len && *end; i++) at[i] = *end++;
+  scDraw(*d, millis());
+}
+
 void addDisplay(uint8_t addr, uint8_t type, uint8_t cols, uint8_t rows) {
   if (!i2cStart()) return;
   Display *d = findDisplay(addr);
@@ -295,7 +381,17 @@ void addDisplay(uint8_t addr, uint8_t type, uint8_t cols, uint8_t rows) {
   d->busy = false;
   d->keep = false;
   d->row = 0;
+  if (scPool(*d)) {
+    memset(scBase(*d), 0, SC_HDR);
+    scBase(*d)[4] = 20;  // 400 ms
+  }
   for (uint8_t r = 0; r < d->rows; r++) setRow(*d, r, "");
+}
+
+bool dropAppChar(char &c) {
+  if ((uint8_t)c < 0xA0) return false;
+  c = (uint8_t)c == 0xA0 ? ' ' : '-';
+  return true;
 }
 
 void displaysFailsafe() {
@@ -303,16 +399,16 @@ void displaysFailsafe() {
     Display &d = disp_[i];
     if (d.type == D_NONE) continue;
     if (!d.keep) {
+      if (scPool(d)) memset(scBase(d), 0, 4);
       setRow(d, 0, "Keine Verbindung");
       for (uint8_t r = 1; r < d.rows; r++) setRow(d, r, "");
       continue;
     }
     for (uint8_t r = 0; r < d.rows; r++)  // Werte der App wären ab jetzt veraltet
       for (uint8_t c = 0; c < DISP_COLS; c++)
-        if ((uint8_t)d.text[r][c] >= 0xA0) {
-          d.text[r][c] = (uint8_t)d.text[r][c] == 0xA0 ? ' ' : '-';
-          d.dirty |= (uint8_t)(1 << r);
-        }
+        if (dropAppChar(d.text[r][c])) d.dirty |= (uint8_t)(1 << r);
+    if (scPool(d))
+      for (uint8_t n = 0, total = scOffset(d, 4); n < total; n++) dropAppChar(((char *)scBase(d))[SC_HDR + n]);
   }
 }
 
@@ -435,7 +531,77 @@ void nfcStart(uint8_t addr) {
   nfcTo(N_SAM);
 }
 
+// ---- Treiberpakete
+#ifdef MEGAIO_DRIVERS
+const uint8_t DRV_SLOTS = 4;
+const uint8_t DRV_VALUES = 4;
+struct DrvSlot {
+  const MegaIoTreiber *treiber;  // NULL = frei
+  uint8_t addr;
+  uint8_t known, failed;         // Bit je Wert: schon gemeldet / zuletzt nicht lesbar
+  long last[DRV_VALUES];
+};
+DrvSlot drv[DRV_SLOTS];
+
+void drvReply(const __FlashStringHelper *what, uint8_t slot) {  // Texte im Flash lassen
+  Serial.print(what); Serial.println(slot);
+}
+
+void drvReset() {
+  for (uint8_t i = 0; i < DRV_SLOTS; i++) drv[i].treiber = NULL;
+}
+
+void drvForget() {  // alle Werte beim nächsten Durchlauf neu melden
+  for (uint8_t i = 0; i < DRV_SLOTS; i++) drv[i].known = drv[i].failed = 0;
+}
+
+void drvUse(uint8_t slot, const char *id, uint8_t addr) {
+  if (slot >= DRV_SLOTS || !i2cStart()) { drvReply(F("DRVERR "), slot); return; }
+  drv[slot].treiber = NULL;
+  for (uint8_t i = 0; i < DRV_COUNT; i++) {
+    if (strcmp(DRV_TABLE[i].id, id)) continue;
+    const MegaIoTreiber *t = DRV_TABLE[i].treiber;
+    if (t->start && !t->start(addr)) break;
+    drv[slot].treiber = t;
+    drv[slot].addr = addr;
+    drv[slot].known = drv[slot].failed = 0;
+    drvReply(F("DRVOK "), slot);
+    return;
+  }
+  drvReply(F("DRVERR "), slot);
+}
+
+void drvTask(unsigned long now) {
+  static unsigned long lastRead = 0;
+  static uint8_t next = 0;  // je Aufruf höchstens ein Wert, damit die Schleife flott bleibt
+  for (uint8_t i = 0; i < DRV_SLOTS; i++)
+    if (drv[i].treiber && drv[i].treiber->takt) drv[i].treiber->takt(drv[i].addr, now);
+  if (!i2cOn || now - lastRead < 500 / (DRV_SLOTS * DRV_VALUES)) return;
+  lastRead = now;
+  next = (next + 1) % (DRV_SLOTS * DRV_VALUES);
+  uint8_t s = next / DRV_VALUES, n = next % DRV_VALUES, bit = (uint8_t)(1 << n);
+  DrvSlot &d = drv[s];
+  if (!d.treiber || !d.treiber->lesen || n >= d.treiber->werte) return;
+  long v = 0;
+  if (!d.treiber->lesen(d.addr, n, &v)) {
+    if (d.failed & bit) return;
+    d.failed |= bit;
+    d.known &= (uint8_t)~bit;
+    Serial.print(F("DV ")); Serial.print(s); Serial.print(' '); Serial.print(n); Serial.println(F(" -"));
+    return;
+  }
+  d.failed &= (uint8_t)~bit;
+  if ((d.known & bit) && v == d.last[n]) return;
+  d.known |= bit;
+  d.last[n] = v;
+  Serial.print(F("DV ")); Serial.print(s); Serial.print(' '); Serial.print(n); Serial.print(' '); Serial.println(v);
+}
+#endif
+
 void i2cReset() {
+#ifdef MEGAIO_DRIVERS
+  drvReset();
+#endif
   for (uint8_t i = 0; i < MAX_DISP; i++) disp_[i].type = D_NONE;
   nfcState = N_OFF;
   scanAddr = 0;
@@ -475,6 +641,15 @@ bool handleI2c(const char *cmd, const char *a1, const char *a2, const char *a3, 
     }
     return true;
   }
+  if (!strcmp_P(cmd, PSTR("DRV"))) {
+    uint8_t slot = a2 ? atoi(a2) : 0;
+#ifdef MEGAIO_DRIVERS
+    if (a1 && !strcmp_P(a1, PSTR("USE")) && a3 && a4) drvUse(slot, a3, atoi(a4));
+#else
+    Serial.print(F("DRVERR ")); Serial.println(slot);  // diese Firmware enthält keine Treiber
+#endif
+    return true;
+  }
   if (!strcmp_P(cmd, PSTR("NFC"))) {
     if (a1 && strcmp_P(a1, PSTR("OFF"))) nfcStart(atoi(a1)); else nfcState = N_OFF;
     return true;
@@ -489,7 +664,9 @@ void handleText(const char *s) {
   uint8_t row = strtoul(end, &end, 10);
   if (*end == ' ') end++;
   Display *d = findDisplay(addr);
-  if (d) setRow(*d, row, end);
+  if (!d) return;
+  if (scPool(*d) && row < d->rows) scResize(*d, row, 0);
+  setRow(*d, row, end);
 }
 
 // ================================================================== Pins
@@ -886,6 +1063,9 @@ void clockTask(unsigned long now) {
     for (uint8_t r = 0; r < d.rows; r++)
       for (uint8_t c = 0; c < d.cols; c++)
         if (isClockChar(d.text[r][c])) shown = true;
+    if (scPool(d))  // auch gerade nicht sichtbare Teile eines Lauftextes
+      for (uint8_t n = 0, total = scOffset(d, 4); n < total; n++)
+        if (isClockChar(((char *)scBase(d))[SC_HDR + n])) shown = true;
   }
   if (!shown && !(lgRunning && lgUsesClock)) return;
   uint8_t second = rtcNow[0], t[6];
@@ -1009,6 +1189,7 @@ void applyFailsafe() {
 
 void handle(char *s) {
   if (!strncmp_P(s, PSTR("TXT "), 4)) { handleText(s + 4); return; }
+  if (!strncmp_P(s, PSTR("SC"), 2) && (s[2] == 'R' || s[2] == 'S') && s[3] == ' ') { handleScroll(s + 2); return; }
   if (!strncmp_P(s, PSTR("LG "), 3)) { handleLogic(s + 3); return; }
   if (!strncmp_P(s, PSTR("CLK"), 3)) { handleClock(s + 3); return; }
   char *cmd = strtok(s, " ");
@@ -1032,6 +1213,9 @@ void handle(char *s) {
   if (!strcmp_P(cmd, PSTR("GET"))) {
     for (int i = 2; i < NPINS; i++) reportPin(i);
     reportVin();
+#ifdef MEGAIO_DRIVERS
+    drvForget();
+#endif
     Serial.println(F("END"));
     return;
   }
@@ -1160,7 +1344,11 @@ void loop() {
   }
 
   clockTask(now);
+  scrollTask(now);
   i2cTask(now);
+#ifdef MEGAIO_DRIVERS
+  if (!scanAddr) drvTask(now);
+#endif
   lgTask(now);
 
   if (timeoutMs && !fsActive && now - lastRx > timeoutMs) {

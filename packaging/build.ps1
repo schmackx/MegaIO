@@ -30,8 +30,12 @@ Assert-LastExit "Firmware"
 
 py -m PyInstaller --noconfirm --clean --log-level WARN --windowed --onedir --name MegaIO `
     --icon "$root\build\MegaIO.ico" --add-data "$root\firmware\hex;firmware/hex" --add-data "$root\build\avrdude;avrdude" `
+    --add-data "$root\firmware\MegaIO;firmware/MegaIO" --add-data "$root\examples;examples" `
     --distpath dist --workpath build --specpath build main.py
 Assert-LastExit "PyInstaller"
+
+# Compiler für Treiberpakete: erst nach PyInstaller kopieren, damit es seine DLLs nicht anfasst
+Copy-Item -Recurse -Force "build\toolchain" "dist\MegaIO\_internal\toolchain"
 
 & $iscc /Qp "/DAppVersion=$version" packaging\MegaIO.iss
 Assert-LastExit "Inno Setup"

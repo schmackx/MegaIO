@@ -33,7 +33,7 @@ def handle(line):
     if cmd == "PING":
         out("PONG")
     elif cmd == "HELLO":
-        out("READY MEGAIO 6 MEGA")
+        out("READY MEGAIO 7 MEGA")
     elif cmd == "RESET":
         mode.clear(); val.clear(); fs.clear(); pulse.clear()
     elif cmd == "TIMEOUT":
@@ -59,8 +59,14 @@ def handle(line):
         for adr in (36, 39, 60):
             out(f"I2C {adr}")
         out("I2C END")
-    elif cmd in ("DSP", "TXT"):
+    elif cmd in ("DSP", "TXT", "SCR", "SCS"):
         pass
+    elif cmd == "DRV":  # DRV USE <nr> <id> <adr>: der Simulator kennt nur den Beispieltreiber
+        if a[3] == "ds3231temp":
+            out(f"DRVOK {a[2]}")
+            out(f"DV {a[2]} 0 93")
+        else:
+            out(f"DRVERR {a[2]}")
     elif cmd == "NFC":
         if a[1] != "OFF":
             out(f"I2COK {a[1]} 0")
@@ -96,7 +102,7 @@ def failsafe():
     out("FAILSAFE")
 
 
-out("READY MEGAIO 6 MEGA")
+out("READY MEGAIO 7 MEGA")
 buf, t_in, t_a = b"", time.time(), time.time()
 while True:
     r, _, _ = select.select([master], [], [], 0.02)

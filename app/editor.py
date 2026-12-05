@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QComboBox,
                                QKeySequenceEdit, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
                                QPushButton, QSpinBox, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
-from . import boards, i2c
+from . import boards, drivers, i2c
 from .auth import NewPasswordDialog
 from .config import (I2C_KINDS, INPUT_KINDS, KINDS, NO_PIN_KINDS, OUTPUT_KINDS, SOFT_KINDS, SOFT_SLOTS,
                      SWATCHES, AppConfig, Control, Profile)
@@ -25,6 +25,8 @@ KIND_HELP = {
     "lcd": "Zeichendisplay (HD44780) mit I²C-Adapter auf der Rückseite, 4×20 oder 2×16 Zeichen.",
     "oled": "Kleines OLED mit 128×64 Pixel (Treiber SSD1306 oder SSD1315), 8 Zeilen zu 21 Zeichen.",
     "rfid": "NFC/RFID-Modul PN532, auf I²C umgestellt. Zeigt die Nummer (UID) der aufgelegten Karte.",
+    "module": "Ein anderes I²C-Modul, für das du ein Treiberpaket hinzugefügt hast. Die Kachel zeigt einen "
+              "Messwert, den du auch auf Displays anzeigen kannst. Nur Mega 2560; in der Logik nicht nutzbar.",
     "vswitch": "Schalter nur in der App, ohne Pin und Kabel. Seinen Zustand liest du in der Logik mit dem "
                "Baustein „Software-Eingang“. Beispiel: „Automatik EIN“.",
     "vbutton": "Taster nur in der App, ohne Pin und Kabel: TRUE, solange du die Kachel gedrückt hältst. In der "
@@ -253,6 +255,7 @@ class DisplayLines(QWidget):
     def __init__(self, c: Control, profile: Profile):
         super().__init__()
         self.profile = profile
+        self.kind, self.lcd_size = "lcd", "20x4"
         self.cols, self.rows = 20, 4
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
@@ -289,8 +292,9 @@ class DisplayLines(QWidget):
         self.warning.setWordWrap(True)
         v.addWidget(self.warning)
 
-    def set_size(self, cols: int, rows: int):
-        self.cols, self.rows = cols, rows
+    def set_display(self, kind: str, lcd_size: str):
+        self.kind, self.lcd_size = kind, lcd_size
+        self.cols, self.rows = cols, rows = i2c.dims(Control("", "", kind, lcd_size=lcd_size))
         for i, (box, *_) in enumerate(self.entries):
             box.setVisible(i < rows)
         self.check()
@@ -315,6 +319,15 @@ class DisplayLines(QWidget):
             notes.append(f"Zeile {', '.join(map(str, cut))} ist zu lang und wird abgeschnitten.")
         if hidden:
             notes.append(f"Dieses Display hat nur {self.rows} Zeilen; Text darunter wird nicht angezeigt.")
+        probe = Control("", "", self.kind, lcd_size=self.lcd_size,
+                        lines=[e[1].text() for e in self.entries], scroll=[e[3].isChecked() for e in self.entries])
+        moving = i2c.device_scroll_rows(probe, self.profile)
+        stuck = [i + 1 for i, (_, text, _c, run) in enumerate(self.entries[:self.rows])
+                 if run.isChecked() and i not in moving and i2c.longest(text.text(), self.profile) > self.cols]
+        if stuck:
+            reason = ("beim OLED" if self.kind == "oled" else
+                      f"weil auf dem Arduino nur {i2c.scroll_pool(probe)} Zeichen Lauftext Platz haben")
+            notes.append(f"Lauftext in Zeile {', '.join(map(str, stuck))} läuft nur bei geöffneter App ({reason}).")
         self.warning.setText(" ".join(notes))
         self.warning.setVisible(bool(notes))
         self.speed_row.setVisible(any(e[3].isChecked() for e in self.entries[:self.rows]))
@@ -424,6 +437,22 @@ class ControlDialog(QDialog):
         address_box = _explained(_row(self.address, self.scan_btn), self.scan_help)
         address_box.layout().addWidget(self.wiring_help)
         self.address_row = address_box
+        self.packages = drivers.installed()
+        self.driver = QComboBox()
+        self.driver.setMinimumWidth(260)
+        for pkg in self.packages:
+            self.driver.addItem(f"{pkg.name}  (Version {pkg.version})", pkg.id)
+        if c.driver and self.driver.findData(c.driver) < 0:
+            self.driver.addItem(f"{c.driver}  (nicht installiert)", c.driver)
+        self.driver.setCurrentIndex(max(0, self.driver.findData(c.driver)))
+        self.driver_help = _help("")
+        self.driver_row = _explained(_row(self.driver), self.driver_help)
+        f1.addRow("Treiber", self.driver_row)
+        self.channel = QComboBox()
+        self.channel.setMinimumWidth(260)
+        self.channel_row = _row(self.channel)
+        f1.addRow("Messwert", self.channel_row)
+        self.driver.currentIndexChanged.connect(lambda _: self._driver_changed(True))
         f1.addRow("I²C-Adresse", self.address_row)
         self.lcd_size = QComboBox()
         for key, (cols, rows) in i2c.LCD_SIZES.items():
@@ -434,7 +463,7 @@ class ControlDialog(QDialog):
         self.lines = DisplayLines(c, profile)
         self.lcd_size.currentIndexChanged.connect(lambda _: self._update_lines())
         names = ", ".join("{" + o.name + "}" for o in profile.controls
-                          if o.kind not in I2C_KINDS and o.id != c.id)
+                          if (o.kind not in I2C_KINDS or o.kind == "module") and o.id != c.id)
         self.lines_row = _explained(self.lines, "Eine Zeile je Displayzeile. Platzhalter: {zeit}, {datum}, {karte}"
                                     + (f" und Zustände: {names}" if names else "") +
                                     ". Die Zahl rechts zeigt, wie lang die Zeile höchstens wird. Längere Sätze "
@@ -445,7 +474,7 @@ class ControlDialog(QDialog):
         self.keep_row = _explained(
             self.keep_text,
             "Mit Haken bleibt der Text stehen, wenn die App zu ist. {zeit} und {datum} laufen dann mit der Uhr "
-            "DS3231 weiter; Werte, die nur die App kennt, werden zu „-“, Lauftexte stehen still. Nach einem "
+            "DS3231 weiter; Werte, die nur die App kennt, werden zu „-“, Lauftexte laufen auf LCDs weiter. Nach einem "
             "Stromausfall bleibt das Display leer, bis die App wieder verbunden war. Ohne Haken erscheint "
             "„Keine Verbindung“.")
         f1.addRow("", self.keep_row)
@@ -609,9 +638,38 @@ class ControlDialog(QDialog):
             self.scan_help.setText("Kein Gerät gefunden. Verkabelung, Spannung und ggf. die I²C-Schalter prüfen.")
             return
         self.scan_help.setText("Gefunden: " + ", ".join(f"0x{a:02X}" for a in hits))
-        usual = [a for a in hits if a in i2c.ADDRESSES.get(self.kind.currentData(), ())]
+        pkg = self._package() if self.kind.currentData() == "module" else None
+        known = (pkg.address,) if pkg else i2c.ADDRESSES.get(self.kind.currentData(), ())
+        usual = [a for a in hits if a in known]
         if usual:
             self.address.setCurrentText(f"0x{usual[0]:02X}")
+
+    def _package(self):
+        return next((p for p in self.packages if p.id == self.driver.currentData()), None)
+
+    def _driver_changed(self, by_user=False):
+        """Werte und übliche Adresse des gewählten Treibers anbieten."""
+        pkg = self._package()
+        self.channel.clear()
+        if pkg:
+            for i, value in enumerate(pkg.values):
+                self.channel.addItem(value.name + (f" ({value.unit})" if value.unit else ""), i)
+            self.driver_help.setText(pkg.info)
+        elif self.driver.currentData():
+            self.channel.addItem(f"Wert {self.c.channel + 1}", self.c.channel)
+            self.driver_help.setText("Dieser Treiber ist auf diesem PC nicht installiert.")
+        else:
+            self.driver_help.setText("Noch kein Treiberpaket vorhanden: Einstellungen → Treiberpakete.")
+        same = self.driver.currentData() == self.c.driver
+        self.channel.setCurrentIndex(max(0, self.channel.findData(self.c.channel if same else 0)))
+        if self.kind.currentData() != "module":
+            return
+        usual = pkg.address if pkg else self.c.address
+        keep = self.c.address if same and self.c.kind == "module" and self.c.address and not by_user else usual
+        self.address.clear()
+        if usual:
+            self.address.addItem(f"0x{usual:02X}")
+        self.address.setCurrentText(f"0x{keep:02X}" if keep else "")
 
     def _card_read(self, uid: str):
         if self.kind.currentData() != "rfid" or uid in i2c.parse_cards(self.cards.toPlainText()):
@@ -639,13 +697,18 @@ class ControlDialog(QDialog):
         self.f1.setRowVisible(self.lines_row, kind in ("lcd", "oled"))
         self.f1.setRowVisible(self.keep_row, kind in ("lcd", "oled"))
         self.f1.setRowVisible(self.cards_row, kind == "rfid")
+        self.f1.setRowVisible(self.driver_row, kind == "module")
+        self.f1.setRowVisible(self.channel_row, kind == "module")
         self._update_lines()
         if is_i2c:
-            usual = i2c.ADDRESSES[kind]
-            keep = self.c.address if kind == self.c.kind and self.c.address else usual[0]
-            self.address.clear()
-            self.address.addItems([f"0x{a:02X}" for a in usual])
-            self.address.setCurrentText(f"0x{keep:02X}")
+            if kind == "module":
+                self._driver_changed()
+            else:
+                usual = i2c.ADDRESSES[kind]
+                keep = self.c.address if kind == self.c.kind and self.c.address else usual[0]
+                self.address.clear()
+                self.address.addItems([f"0x{a:02X}" for a in usual])
+                self.address.setCurrentText(f"0x{keep:02X}")
             self.address.setEnabled(kind != "rfid")  # der PN532 hat eine feste Adresse
             if kind == "oled" and kind != self.c.kind:
                 self.h.setValue(2)
@@ -720,8 +783,7 @@ class ControlDialog(QDialog):
     def _update_lines(self):
         kind = self.kind.currentData()
         if kind in ("lcd", "oled"):
-            probe = Control("", "", kind, lcd_size=self.lcd_size.currentData())
-            self.lines.set_size(*i2c.dims(probe))
+            self.lines.set_display(kind, self.lcd_size.currentData())
 
     def _pin_changed(self):
         p = self.pin.currentData()
@@ -765,7 +827,22 @@ class ControlDialog(QDialog):
                 QMessageBox.warning(self, "Adresse ungültig", "Bitte eine Adresse wie 0x27 eingeben.")
                 return
             others = [o for o in self.profile.controls if o.id != self.orig_id]
-            twin = next((o.name for o in others if o.kind in I2C_KINDS and o.address == address), None)
+            driver = self.driver.currentData() if kind == "module" else ""
+            if kind == "module":
+                problem = ""
+                if not driver:
+                    problem = "Es ist kein Treiberpaket gewählt: Einstellungen → Treiberpakete."
+                elif self.board.key != "mega":
+                    problem = "Zusatzmodule gehen nur mit dem Mega 2560."
+                elif len({(o.driver, o.address) for o in others if o.kind == "module"} | {(driver, address)}) \
+                        > i2c.MODULE_SLOTS:
+                    problem = f"Mehr als {i2c.MODULE_SLOTS} Zusatzmodule je Profil gehen nicht."
+                if problem:
+                    QMessageBox.warning(self, "Nicht möglich", problem)
+                    return
+            # mehrere Messwerte desselben Moduls teilen sich die Adresse
+            twin = next((o.name for o in others if o.kind in I2C_KINDS and o.address == address
+                         and not (driver and o.kind == "module" and o.driver == driver)), None)
             blocker = next((o.name for o in others if o.kind not in NO_PIN_KINDS
                             and o.pin in (self.board.sda, self.board.scl)), None)
             if twin or blocker:
@@ -786,6 +863,13 @@ class ControlDialog(QDialog):
         c.pin = pin
         c.address = address
         c.slot = slot
+        if kind == "module":
+            c.driver = self.driver.currentData()
+            c.channel = self.channel.currentData() or 0
+            pkg = self._package()
+            if pkg:  # in die Config übernehmen: Anzeige geht auch ohne das Paket
+                value = pkg.values[c.channel]
+                c.factor, c.decimals = value.factor, value.decimals
         c.keep_text = self.keep_text.isChecked()
         c.lcd_size = self.lcd_size.currentData()
         if kind in ("lcd", "oled"):
@@ -808,6 +892,8 @@ class ControlDialog(QDialog):
         c.scale_min = self.smin.value()
         c.scale_max = self.smax.value()
         c.unit = self.unit.text().strip()
+        if kind == "module" and self._package():
+            c.unit = self._package().values[c.channel].unit
         c.failsafe = self.failsafe.currentData()
         c.restore = self.restore.isChecked()
         c.group = "" if kind in NO_PIN_KINDS else self.group.text().strip()
@@ -823,6 +909,7 @@ class SettingsDialog(QDialog):
         self.cfg = cfg
         self.password_changed = False
         self.flash_requested = False
+        self.drivers_requested = False
         self.setWindowTitle("Einstellungen")
         self.setMinimumWidth(600)
         title = QLabel("Einstellungen")
@@ -857,6 +944,11 @@ class SettingsDialog(QDialog):
         form.addRow("Arduino-Typ", _explained(
             _row(self.board, flash),
             "Gilt für dieses Profil. Danach richten sich die auswählbaren Pins und die Firmware."))
+        packages = QPushButton("Treiberpakete …")
+        packages.setAutoDefault(False)
+        packages.clicked.connect(self._drivers)
+        form.addRow("Zusatzmodule", _explained(
+            _row(packages), "Eigene Treiber für weitere I²C-Module (nur Mega 2560, ohne Gewähr)."))
         form.addRow("Failsafe nach", _explained(
             _row(self.timeout),
             "Die App meldet sich alle 500 ms beim Arduino. Bleibt das länger als diese Zeit aus (Kabel gezogen, "
@@ -892,6 +984,10 @@ class SettingsDialog(QDialog):
     def _flash(self):
         # Erst die Einstellungen übernehmen, danach öffnet das Hauptfenster den Aufspiel-Dialog
         self.flash_requested = True
+        self.accept()
+
+    def _drivers(self):
+        self.drivers_requested = True
         self.accept()
 
     def _change_password(self):

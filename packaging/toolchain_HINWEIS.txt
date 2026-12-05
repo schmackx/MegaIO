@@ -1,0 +1,10 @@
+Mitgelieferter Compiler (nur zum Übersetzen der Firmware mit Treiberpaketen)
+
+gcc\   Teile von avr-gcc, avr-binutils und avr-libc aus dem Arduino-Paket "avr-gcc"
+       (GCC und binutils: GNU GPL v3, mit der GCC Runtime Library Exception;
+       avr-libc: modifizierte BSD-Lizenz)
+       Quelltexte: https://github.com/arduino/toolchain-avr  und  https://gcc.gnu.org
+core\  Teile von "Arduino AVR Boards" (GNU LGPL 2.1)
+       Quelltexte: https://github.com/arduino/ArduinoCore-avr
+
+MegaIO ruft diese Programme nur als eigenständige Programme auf.

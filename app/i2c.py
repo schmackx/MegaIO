@@ -6,12 +6,17 @@ import re
 import time
 
 from .config import OUTPUT_KINDS, SOFT_KINDS, Control, Profile
+from .drivers import PACKAGE_ID
 
 # Übliche Adressen je Geräteart (die erste ist die Vorgabe)
 ADDRESSES = {"lcd": (0x27, 0x3F), "oled": (0x3C, 0x3D), "rfid": (0x24,)}
 LCD_SIZES = {"20x4": (20, 4), "16x2": (16, 2)}
 MIN_FIRMWARE = 3
 OFFLINE_FIRMWARE = 6  # ab hier kann ein Display ohne App weiterlaufen
+SCROLL_FIRMWARE = 7   # ab hier schiebt der Arduino Lauftexte auf LCDs selbst
+DRIVER_FIRMWARE = 7   # ab hier gibt es Treiberpakete (nur in selbst gebauter Mega-Firmware)
+MODULE_SLOTS = 4      # so viele Zusatzmodule (Treiber + Adresse) kennt die Firmware
+_SCROLL_CHUNK = 18    # Zeichen je SCR-Zeile (der Empfangspuffer ist klein)
 
 # Sonderzeichen in TXT, siehe MegaIO.ino
 _TIME = "".join(chr(0x80 + i) for i in range(8))        # hh:mm:ss aus der Uhr am Arduino
@@ -32,7 +37,15 @@ def device_text(text: str) -> str:
     return "".join(ch if 32 <= ord(ch) <= 126 else "?" for ch in text.translate(_REPLACE))
 
 
+def module_slots(profile: Profile) -> list[tuple[str, int]]:
+    """Zusatzmodule des Profils als (Treiber, Adresse); die Position ist die Nummer auf dem Arduino."""
+    return list(dict.fromkeys((c.driver, c.address) for c in profile.controls
+                              if c.kind == "module" and PACKAGE_ID.fullmatch(c.driver)))[:MODULE_SLOTS]
+
+
 def value_text(c: Control, v: int) -> str:
+    if c.kind == "module":
+        return f"{v * c.factor:.{c.decimals}f} {c.unit}".strip()
     if c.kind == "analog":
         span = abs(c.scale_max - c.scale_min)
         dec = 2 if span < 10 else 1 if span < 100 else 0
@@ -47,7 +60,7 @@ def value_text(c: Control, v: int) -> str:
 def _find(profile: Profile, key: str) -> Control | None:
     return next((o for o in profile.controls
                  if o.name.lower() == key and (o.kind in OUTPUT_KINDS | SOFT_KINDS
-                                               or o.kind in ("input", "analog"))), None)
+                                               or o.kind in ("input", "analog", "module"))), None)
 
 
 def _value(key: str, profile: Profile, values: dict, card: str) -> str | None:
@@ -113,7 +126,7 @@ def longest(line: str, profile: Profile) -> int:
         o = _find(profile, key)
         if not o:
             return match.group(0)
-        ends = (0, 255) if o.kind == "pwm" else (0, 1023) if o.kind == "analog" else (0, 1)
+        ends = {"pwm": (0, 255), "analog": (0, 1023), "module": (-32768, 32767)}.get(o.kind, (0, 1))
         return max((value_text(o, v) for v in ends), key=lambda t: len(device_text(t)))
 
     return len(device_text(_PLACEHOLDER.sub(fill, line)))
@@ -130,11 +143,39 @@ def scrolled(text: str, cols: int, step_ms: int, now: float) -> str:
     return (loop + loop)[start:start + cols]
 
 
+def scroll_pool(c: Control) -> int:
+    """So viele Zeichen Lauftext kann der Arduino für dieses Display speichern (siehe MegaIO.ino)."""
+    return (8 - dims(c)[1]) * 21 - 6 if c.kind == "lcd" else 0
+
+
+def device_scroll_rows(c: Control, profile: Profile) -> dict[int, int]:
+    """Lauftextzeilen, die der Arduino selbst schiebt: {Zeile: größte Länge}.
+
+    Gerechnet wird mit der größtmöglichen Länge, damit der Speicher auch bei anderen Werten reicht.
+    """
+    cols, rows = dims(c)
+    free, result = scroll_pool(c), {}
+    for i, line in enumerate(c.lines[:rows]):
+        if i < len(c.scroll) and c.scroll[i]:
+            n = longest(line, profile)
+            if cols < n <= free:
+                result[i] = n
+                free -= n
+    return result
+
+
+def scroll_commands(address: int, row: int, text: str) -> list[str]:
+    """Befehle, die einen Lauftext in Teilstücken übertragen."""
+    return [f"SCR {address} {row} {len(text)} {i} {text[i:i + _SCROLL_CHUNK]}"
+            for i in range(0, len(text), _SCROLL_CHUNK)]
+
+
 def render(c: Control, profile: Profile, values: dict, card: str, now: float | None = None,
-           offline: bool = False, rtc: bool = False) -> list[str]:
+           offline: bool = False, rtc: bool = False, whole: dict | None = None) -> list[str]:
     """Zeilen eines Displays, wie sie gerade angezeigt werden.
 
     offline: mit den Sonderzeichen, die der Arduino auch ohne App versteht (nur zum Senden).
+    whole: Zeilen {Zeile: größte Länge}, die ungekürzt bleiben, weil der Arduino sie selbst schiebt.
     """
     cols, rows = dims(c)
     now = time.monotonic() if now is None else now
@@ -143,7 +184,9 @@ def render(c: Control, profile: Profile, values: dict, card: str, now: float | N
     for i, line in enumerate(lines):
         text = (expand_offline(line, profile, values, card, rtc) if offline
                 else expand(line, profile, values, card))
-        if i < len(c.scroll) and c.scroll[i]:
+        if whole and i in whole:
+            result.append(text[:whole[i]])
+        elif i < len(c.scroll) and c.scroll[i]:
             result.append(scrolled(text, cols, c.scroll_ms, now))
         else:
             result.append(text[:cols])

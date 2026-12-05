@@ -5,7 +5,7 @@ import time
 from PySide6.QtCore import QIODevice, QObject, Qt, QTimer, Signal
 from PySide6.QtSerialPort import QSerialPort, QSerialPortInfo
 
-FIRMWARE_VERSION = "6"  # muss zu FW_VERSION in MegaIO.ino passen
+FIRMWARE_VERSION = "7"  # muss zu FW_VERSION in MegaIO.ino passen
 ARDUINO_VIDS = {0x2341, 0x2A03, 0x1A86, 0x10C4, 0x0403}  # Arduino, CH340, CP210x, FTDI
 
 
@@ -33,6 +33,8 @@ class SerialLink(QObject):
     lg_values = Signal(str)  # Zustände der Bausteine als Hex
     clock = Signal(str, str, bool)  # Datum, Uhrzeit, gültig; Datum "" = keine Uhr
     soft_state = Signal(int)  # Software-Eingänge als Bitmaske
+    driver_status = Signal(int, bool)  # Nummer des Zusatzmoduls, Treiber läuft
+    driver_value = Signal(int, int, object)  # Nummer, Messwert, Rohwert oder None (nicht lesbar)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -216,6 +218,10 @@ class SerialLink(QObject):
                     self.i2c_found.emit(int(parts[1]))
             elif cmd in ("I2COK", "I2CERR"):
                 self.i2c_status.emit(int(parts[1]), cmd == "I2COK")
+            elif cmd in ("DRVOK", "DRVERR"):
+                self.driver_status.emit(int(parts[1]), cmd == "DRVOK")
+            elif cmd == "DV":
+                self.driver_value.emit(int(parts[1]), int(parts[2]), None if parts[3] == "-" else int(parts[3]))
             elif cmd == "VM":
                 self.soft_state.emit(int(parts[1]))
             elif cmd == "CARD":

@@ -19,10 +19,11 @@ KINDS = {
     "lcd": "LCD-Display (HD44780)",
     "oled": "OLED-Display 128×64",
     "rfid": "RFID-Leser (PN532)",
+    "module": "Zusatzmodul (Treiberpaket)",
 }
 OUTPUT_KINDS = {"toggle", "momentary", "pulse", "pwm"}
 INPUT_KINDS = {"input", "analog"}
-I2C_KINDS = {"lcd", "oled", "rfid"}  # hängen am I²C-Bus, haben eine Adresse statt eines Pins
+I2C_KINDS = {"lcd", "oled", "rfid", "module"}  # hängen am I²C-Bus, haben eine Adresse statt eines Pins
 SOFT_KINDS = {"vswitch", "vbutton"}  # Software-Eingänge: nur in der App, ein Bit auf dem Arduino
 NO_PIN_KINDS = I2C_KINDS | SOFT_KINDS  # pin = -1
 SOFT_SLOTS = 16  # so viele Software-Eingänge kennt die Firmware
@@ -67,6 +68,10 @@ class Control:
     scroll_ms: int = 400  # Lauftext: Zeit je Schritt
     keep_text: bool = True  # Display: ohne App den Text stehen lassen
     slot: int = -1  # Software-Eingang: Nummer des Bits auf dem Arduino
+    driver: str = ""  # Zusatzmodul: id des Treiberpakets
+    channel: int = 0  # Zusatzmodul: welcher Messwert des Treibers
+    factor: float = 1.0  # Zusatzmodul: Rohwert × Faktor (aus dem Paket übernommen)
+    decimals: int = 0
 
     @staticmethod
     def from_dict(d: dict) -> "Control":

@@ -62,6 +62,7 @@ QPushButton:hover, QToolButton:hover { background: $btn_hover; border-color: $bo
 QPushButton:pressed, QToolButton:pressed { background: $btn_pressed; }
 QPushButton:checked { background: $selection; border-color: $accent; color: $strong; }
 QPushButton:disabled { color: $disabled; }
+QPushButton#Primary:disabled { background: $btn; border-color: $border; color: $disabled; }
 QPushButton#Primary, QPushButton#Save { background: $accent; border: 1px solid $accent; color: $on_accent; font-weight: 600; }
 QPushButton#Primary:hover, QPushButton#Save:hover { background: $accent_hover; border-color: $accent_hover; }
 QPushButton#Danger { background: $danger_bg; border: 1px solid $danger_border; color: $danger_fg; }

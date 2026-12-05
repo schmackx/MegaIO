@@ -11,10 +11,11 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QFileD
                                QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
                                QScrollArea, QToolButton, QVBoxLayout, QWidget)
 
-from . import __version__, boards, i2c, logic
+from . import __version__, boards, drivers, i2c, logic
 from .auth import LoginDialog, NewPasswordDialog, has_password
 from .config import (I2C_KINDS, NO_PIN_KINDS, OUTPUT_KINDS, SOFT_KINDS, AppConfig, Control, Profile,
                      new_id)
+from .driver_dialog import BuildDialog, DriverDialog
 from .editor import ControlDialog, SettingsDialog
 from .flash import FlashDialog
 from .icons import export_images, icon, import_images
@@ -47,6 +48,7 @@ class MainWindow(QMainWindow):
         self.sync = LogicSync(self.link, self)
         self._outdated = False  # Logik braucht neuere Firmware als die auf dem Arduino
         self._shown: dict[tuple[int, int], str] = {}  # (Adresse, Zeile) -> zuletzt gesendeter Text
+        self._modules: list[tuple[str, int]] = []  # auf dem Arduino eingerichtete Zusatzmodule
         self._held: dict[int, Control] = {}
         self._ports: list[tuple[str, str]] = []
 
@@ -120,6 +122,8 @@ class MainWindow(QMainWindow):
         L.soft_state.connect(self._on_soft)
         L.device_error.connect(self._on_device_error)
         L.card.connect(self._on_card)
+        L.driver_status.connect(self._on_driver_status)
+        L.driver_value.connect(self._on_driver_value)
         L.i2c_status.connect(self._on_i2c_status)
         L.clock.connect(self._on_clock)
         self.sync.compared.connect(self._on_logic_compared)
@@ -462,6 +466,9 @@ class MainWindow(QMainWindow):
         if not self._i2c_ok:
             self.statusBar().showMessage("I²C braucht neue Firmware: Einstellungen → Firmware aufspielen.", 8000)
             return
+        if c.kind == "module":
+            self._configure_modules()
+            return
         if c.kind == "rfid":
             self.link.send(f"NFC {c.address}", 20)
             return
@@ -484,8 +491,56 @@ class MainWindow(QMainWindow):
                 self.link.send(f"VI {c.slot} 0")
         elif c.kind not in I2C_KINDS:
             self.link.send(f"MODE {c.pin} NONE")
+        elif c.kind == "module":
+            self._configure_modules()
         elif self._i2c_ok:
             self.link.send("NFC OFF" if c.kind == "rfid" else f"DSP {c.address} OFF")
+
+    def _configure_modules(self):
+        """Zusatzmodule einrichten; gesendet wird nur, was sich geändert hat."""
+        if self._fw_version < i2c.DRIVER_FIRMWARE:
+            self.statusBar().showMessage("Zusatzmodule brauchen neue Firmware: Einstellungen → Treiberpakete.", 8000)
+            return
+        wanted, old = i2c.module_slots(self.profile), self._modules
+        for n in range(max(len(wanted), len(old))):
+            new = wanted[n] if n < len(wanted) else None
+            if new != (old[n] if n < len(old) else None):
+                driver, address = new or ("-", 0)  # "-" kennt kein Paket: Platz wird frei
+                self.link.send(f"DRV USE {n} {driver} {address}", 30)
+        self._modules = wanted
+
+    def _module_controls(self, n: int) -> list[Control]:
+        if not 0 <= n < len(self._modules):
+            return []
+        return [c for c in self.profile.controls if c.kind == "module" and (c.driver, c.address) == self._modules[n]]
+
+    def _on_driver_status(self, n: int, ok: bool):
+        controls = self._module_controls(n)
+        if not controls:
+            return  # Antwort auf das Freigeben eines Platzes
+        c = controls[0]
+        if ok:
+            self.statusBar().showMessage(f"Zusatzmodul „{c.name}“ bereit", 4000)
+            return
+        for other in controls:
+            self._set_module_value(other, None)
+        self._on_device_error(
+            f"Zusatzmodul „{c.name}“ läuft nicht: Der Treiber „{c.driver}“ ist nicht in der Firmware "
+            f"(Einstellungen → Treiberpakete) oder das Gerät 0x{c.address:02X} antwortet nicht.")
+
+    def _on_driver_value(self, n: int, channel: int, value):
+        for c in self._module_controls(n):
+            if c.channel == channel:
+                self._set_module_value(c, value)
+
+    def _set_module_value(self, c: Control, value):
+        if value is None:
+            self.board.values.pop(c.id, None)
+        else:
+            self.board.values[c.id] = value
+        tile = self.board.tiles.get(c.id)
+        if tile:
+            tile.update()
 
     def _update_displays(self):
         for c in self.profile.controls:
@@ -503,12 +558,20 @@ class MainWindow(QMainWindow):
 
     def _send_display(self, c: Control, now: float | None = None):
         """Geänderte Zeilen eines Displays senden."""
+        moving = i2c.device_scroll_rows(c, self.profile) if self._fw_version >= i2c.SCROLL_FIRMWARE else {}
         rows = i2c.render(c, self.profile, self.board.values, self.board.last_card, now,
-                          offline=self._keeps(c), rtc=self._rtc_ok)
+                          offline=self._keeps(c), rtc=self._rtc_ok, whole=moving)
+        if moving and self._shown.get((c.address, "ms")) != c.scroll_ms:
+            self._shown[(c.address, "ms")] = c.scroll_ms
+            self.link.send(f"SCS {c.address} {c.scroll_ms}")
         for row, text in enumerate(rows):
             if self._shown.get((c.address, row)) != text:
                 self._shown[(c.address, row)] = text
-                self.link.send(f"TXT {c.address} {row} {text}")
+                if row in moving and text:  # nur bei Änderungen: der Arduino schiebt selbst weiter
+                    for line in i2c.scroll_commands(c.address, row, text):
+                        self.link.send(line)
+                else:
+                    self.link.send(f"TXT {c.address} {row} {text}")
 
     def _display_clock_used(self) -> bool:
         return any(c.kind in ("lcd", "oled") and self._keeps(c) and i2c.uses_time(c) for c in self.profile.controls)
@@ -590,6 +653,10 @@ class MainWindow(QMainWindow):
     def _apply_config(self):
         """Pins und Geräte einrichten. Pins einer laufenden Logik lässt RESET unangetastet."""
         self._shown.clear()
+        self._modules = []
+        for c in self.profile.controls:
+            if c.kind == "module":
+                self.board.values.pop(c.id, None)
         self.link.send("RESET")
         self.link.send(f"TIMEOUT {self.cfg.timeout_ms}")
         for c in self.profile.controls:
@@ -852,6 +919,8 @@ class MainWindow(QMainWindow):
                 self._configure_all()
         else:
             kind_changed = dlg.c.kind != c.kind
+            if "module" in (c.kind, dlg.c.kind):
+                self.board.values.pop(c.id, None)
             self._apply_edit(c, dlg.c)
             if kind_changed:
                 c.state = 0
@@ -863,6 +932,8 @@ class MainWindow(QMainWindow):
                     if (old.pin, old.address, old.kind, old.slot) != (c.pin, c.address, c.kind, c.slot):
                         self._release_control(old)
                     self._configure_control(c)
+                    if c.kind == "module":
+                        self.link.send("GET")  # Werte neu melden lassen
         self._schedule_save()
         self.board.rebuild()
 
@@ -890,6 +961,8 @@ class MainWindow(QMainWindow):
                 self._configure_all()
             else:
                 self._configure_control(new)
+                if new.kind == "module":
+                    self.link.send("GET")
         self._schedule_save()
         self.board.rebuild()
 
@@ -918,6 +991,10 @@ class MainWindow(QMainWindow):
         # nicht aufspielen, wenn der gewünschte Arduino-Typ abgelehnt wurde
         if dlg.flash_requested and self.profile.board == dlg.board.currentData():
             self._flash_firmware()
+        elif dlg.drivers_requested:
+            packages = DriverDialog(self.profile, self)
+            if packages.exec() == DriverDialog.DialogCode.Accepted:
+                self._flash_firmware(packages.with_drivers)
 
     def _change_board(self, key: str) -> bool:
         """Arduino-Typ des Profils wechseln, Pins übernehmen. False, wenn nichts geändert wurde."""
@@ -949,7 +1026,8 @@ class MainWindow(QMainWindow):
         return True
 
     # ============================================================ firmware
-    def _flash_firmware(self):
+    def _flash_firmware(self, with_drivers: bool | None = None):
+        """with_drivers None: auf dem Mega die installierten Treiberpakete mit einbauen."""
         if not self._require_admin():
             return
         port = self.port_combo.currentData()
@@ -958,11 +1036,20 @@ class MainWindow(QMainWindow):
                                     "Kein Port ausgewählt. Stecke den Arduino an und wähle oben den Port.")
             return
         self._release_held()
+        board = boards.get(self.profile.board)
+        packages = drivers.installed() if with_drivers is not False and board.key == "mega" else []
+        hexfile = None
+        if packages:  # erst bauen, dann trennen: schlägt es fehl, läuft alles weiter
+            build = BuildDialog(board, packages, self)
+            if build.exec() != BuildDialog.DialogCode.Accepted:
+                return
+            hexfile = build.hexfile  # None: der Nutzer will doch ohne Treiber
         if self.link.is_open:
             self._disconnect("Getrennt")
         self._flashing = True
         try:
-            dlg = FlashDialog(boards.get(self.profile.board), port, self)
+            note = "Mit Treibern: " + ", ".join(p.name for p in packages) if hexfile else ""
+            dlg = FlashDialog(board, port, self, hexfile=hexfile, note=note)
             dlg.exec()
         finally:
             self._flashing = False

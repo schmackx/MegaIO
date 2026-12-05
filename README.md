@@ -67,11 +67,32 @@ Die App startet immer in der Rolle **Benutzer**. Zum Umstellen musst du dich als
 
 **Anschluss** (vorher USB abziehen): VCC → die auf dem Modul angegebene Versorgung (LCD meist 5V, bei OLED und PN532 oft 3,3–5 V), GND → GND, SDA → D20 (Mega) bzw. A4 (Uno/Nano), SCL → D21 bzw. A5. Alle Geräte hängen parallel an diesen vier Leitungen.
 
-In der App: **Bearbeiten** → **+** → **I²C-Gerät**. **Geräte suchen** zeigt die gefundenen Adressen (Arduino muss verbunden sein). Auf Displays kannst du Platzhalter verwenden: `{zeit}`, `{datum}`, `{karte}` und den Namen eines Elements, z. B. `{Lampe}`. Beim Bearbeiten steht neben jeder Zeile, wie lang sie höchstens wird (z. B. 23/16). Zu lange Zeilen werden abgeschnitten, außer **Lauftext** ist angehakt; dann laufen sie durch (Tempo einstellbar). Der Lauftext kommt von der App und läuft nur bei bestehender Verbindung.
+In der App: **Bearbeiten** → **+** → **I²C-Gerät**. **Geräte suchen** zeigt die gefundenen Adressen (Arduino muss verbunden sein). Auf Displays kannst du Platzhalter verwenden: `{zeit}`, `{datum}`, `{karte}` und den Namen eines Elements, z. B. `{Lampe}`. Beim Bearbeiten steht neben jeder Zeile, wie lang sie höchstens wird (z. B. 23/16). Zu lange Zeilen werden abgeschnitten, außer **Lauftext** ist angehakt; dann laufen sie durch (Tempo einstellbar). Auf LCDs schiebt ab Firmware 7 der Arduino den Lauftext selbst (so viel Platz: 120 Zeichen bei 2×16, 78 bei 4×20); längere Lauftexte und Lauftexte auf dem OLED kommen von der App und laufen nur bei bestehender Verbindung. Das Bearbeitungsfenster warnt dann.
 
-**Ohne App weiter anzeigen** (je Display, Vorgabe an, ab Firmware 6): Der Text bleibt stehen, wenn die App zu ist. `{zeit}` und `{datum}` laufen dann mit der DS3231 am Arduino weiter. Werte, die nur die App kennt (z. B. `{Lampe}`, `{karte}`), werden zu „-“, Lauftexte stehen still. Ohne gültige DS3231 erscheinen auch für die Zeit Striche. Die Einrichtung liegt im Arbeitsspeicher: Nach Stromausfall oder Neustart des Arduino bleibt das Display leer, bis die App wieder verbunden war. Ohne Haken zeigt das Display bei Verbindungsverlust „Keine Verbindung“.
+**Ohne App weiter anzeigen** (je Display, Vorgabe an, ab Firmware 6): Der Text bleibt stehen, wenn die App zu ist. `{zeit}` und `{datum}` laufen dann mit der DS3231 am Arduino weiter. Werte, die nur die App kennt (z. B. `{Lampe}`, `{karte}`), werden zu „-“, Lauftexte auf LCDs laufen weiter. Ohne gültige DS3231 erscheinen auch für die Zeit Striche. Die Einrichtung liegt im Arbeitsspeicher: Nach Stromausfall oder Neustart des Arduino bleibt das Display leer, bis die App wieder verbunden war. Ohne Haken zeigt das Display bei Verbindungsverlust „Keine Verbindung“.
 
 Der RFID-Leser zeigt aufgelegte Karten an; Kartennummern sind kopierbar und kein sicherer Schlüssel.
+
+## Treiberpakete für weitere I²C-Module (ohne Gewähr)
+> **Achtung: Das funktioniert möglicherweise nicht.** Der Code aus einem Paket wird in die Firmware eingebaut. Sie lässt sich dann vielleicht nicht übersetzen, oder der Arduino bleibt hängen – dann wirken auch Failsafe und Logik nicht mehr. Nimm nur Pakete aus vertrauenswürdiger Quelle und teste zuerst ohne gefährliche Lasten.
+
+Nur für den **Mega 2560**. Ein Paket liefert 1–4 **Messwerte** (nur lesen: keine Ausgänge, nicht in der Logik). Die Werte erscheinen auf einer Kachel und lassen sich mit `{Name}` auf Displays anzeigen.
+
+1. **⚙ Einstellungen** → **Treiberpakete …** → **Paket importieren …** (oder das Beispiel DS3231 Temperatur).
+2. **Firmware mit Treibern aufspielen …**. MegaIO übersetzt die Firmware selbst; den Compiler bringt der Installer mit.
+3. **Bearbeiten** → **+** → **I²C-Gerät** → **Zusatzmodul**, Treiber, Messwert und Adresse wählen.
+
+Geht etwas schief: **Treiberpakete …** → **Ohne Treiber aufspielen** bringt die normale Firmware zurück. Nach einem MegaIO-Update spielst du die Firmware neu auf; die Treiber werden dabei wieder eingebaut.
+
+Gut zu wissen: Ohne App zeigt ein Display für Modulwerte „-“. Startet ein Treiber nicht (fehlt in der Firmware oder das Gerät antwortet nicht), versucht MegaIO es erst beim nächsten Verbinden oder nach dem Bearbeiten wieder. Pakete liegen auf diesem PC und sind nicht im Profil-Export enthalten.
+
+### Eigenes Paket
+Eine normale Arduino-Bibliothek allein reicht nicht. Ein Paket ist eine ZIP-Datei (höchstens 4 MB, 200 Dateien) mit:
+- `treiber.json` – `id` (a–z, 0–9, _; höchstens 16), `name`, `version`, `info`, `adresse` (z. B. `"0x68"`), `werte`: Liste aus `name`, `einheit`, `faktor`, `stellen`
+- `treiber.cpp` – die Anbindung, siehe `firmware/MegaIO/megaio_treiber.h`
+- bei Bedarf die Quelltexte der Bibliothek (die Ordner `examples`, `extras`, `test`, `docs` werden nicht übersetzt)
+
+Vorlage: `examples/treiber/ds3231_temperatur`. Verfügbar sind der Arduino-Kern, `Wire` und `SPI`. Werte sind ganze Zahlen von −32768 bis 32767 in der Displayausgabe; Nachkommastellen entstehen durch den Faktor.
 
 ## Logik und Timer (Funktionsplan)
 Oben auf **Logik** (nur Admin) öffnet sich ein eigenes, in der Größe veränderbares Fenster. Dort baust du Steuerungen aus Bausteinen wie in einem FUP-Programm. Die Logik **läuft auf dem Arduino**: auch ohne PC, nach dem Aus- und Einschalten startet sie von selbst. Mit **Übernehmen** (Strg+S) wird sie übertragen; ist die App verbunden, leuchten aktive Signale grün. Solange das Fenster offen ist, bleiben Elemente und Profile im Hauptfenster unverändert.
@@ -128,6 +149,7 @@ Ein **Software-Schalter** oder **Software-Taster** (**+** → **Eingang** → Ar
 | Eingang digital | Zeigt einen Pin an (Endschalter, Taster), mit Entprellung und optionalem Pull-up |
 | Eingang analog | Zeigt A0–A15 an, frei skalierbar mit Einheit |
 | Software-Schalter / -Taster | Eingang nur in der App, ohne Pin, für die Logik |
+| Zusatzmodul | Messwert eines weiteren I²C-Moduls über ein Treiberpaket (nur Mega) |
 
 Für jedes Element wählst du zuerst **Ausgang** oder **Eingang**. Das Symbol ist ein mitgeliefertes Piktogramm, ein eigenes Bild (PNG, JPG, SVG …) oder ein Emoji; eigene Bilder werden beim Profil-Export mitgenommen. Außerdem stellst du ein: Name, Farbe, Beschriftung für AN und AUS, Logik invertieren (für Low-aktive Relais), Failsafe (aus, an oder unverändert), Zustand nach Neustart wiederherstellen, Verriegelungsgruppe, Tastenkürzel und Größe (1–4 × 1–4 Kacheln).
 
@@ -164,9 +186,9 @@ Neue Version veröffentlichen:
 
 Die `AppId` in `packaging/MegaIO.iss` darf sich nie ändern, sonst wird aus dem Update eine zweite Installation.
 
-Der Installer enthält die fertige Firmware und das Programm `avrdude` (GPL, siehe `packaging/avrdude_HINWEIS.txt`).
+Der Installer enthält die fertige Firmware, das Programm `avrdude` (GPL, siehe `packaging/avrdude_HINWEIS.txt`) und für die Treiberpakete einen gekürzten Compiler (avr-gcc GPL v3, Arduino-Kern LGPL 2.1, siehe `packaging/toolchain_HINWEIS.txt`). Wer den Installer weitergibt, muss diese Lizenzen einhalten.
 
-Unter Linux: erst `python3 packaging/build_firmware.py`, dann `pyinstaller --noconsole --onefile --name MegaIO --add-data firmware/hex:firmware/hex main.py` (avrdude aus der Paketverwaltung).
+Unter Linux nutzt die App für Treiberpakete den Compiler der Arduino IDE. Bauen: erst `python3 packaging/build_firmware.py`, dann `pyinstaller --noconsole --onefile --name MegaIO --add-data firmware/hex:firmware/hex --add-data firmware/MegaIO:firmware/MegaIO --add-data examples:examples main.py` (avrdude aus der Paketverwaltung).
 
 ## Wo liegen die Einstellungen?
 Alles steht in einer `config.json`:
@@ -179,6 +201,8 @@ Die App sendet zeilenweise Text mit 115200 Baud:
 - `SET p 0|1`, `PWM p 0..255`, `PULSE p ms lvl`
 - `FS p -1|0|1`, `TIMEOUT ms`, `RESET`, `SAFE`, `GET`, `PING`, `HELLO`
 - I²C: `I2C SCAN`, `DSP adr LCD sp z|OLED|OFF|KEEP`, `TXT adr zeile text` (ein Byte je Zeichen: 0x80–0x87 Uhrzeit, 0x88–0x91 Datum aus der DS3231, 0xA0–0xFE Zeichen eines Werts der App), `NFC adr|OFF`
+- Lauftext (ab 7, nur LCD): `SCS adr ms`, `SCR adr zeile länge ab text` (in Teilstücken)
+- Treiberpakete (ab 7): `DRV USE nr id adr` → `DRVOK nr` / `DRVERR nr`; Meldungen `DV nr wert zahl` oder `DV nr wert -` (nicht lesbar). `nr` 0–3; die normale Firmware antwortet immer `DRVERR`
 - Software-Eingänge: `VI nr 0|1`
 - Logik: `LG INFO`, `LG CLR`, `LG B nr <32 Hexzeichen>`, `LG END anzahl crc`, `LG MON 0|1` (jede Zeile erst nach der Bestätigung senden; Aufbau eines Bausteins siehe `app/logic.py`)
 - Uhr: `CLK`, `CLK SET jj mm tt hh mi ss`

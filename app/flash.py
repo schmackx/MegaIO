@@ -1,5 +1,6 @@
 """Firmware ohne Arduino IDE aufspielen: ruft avrdude mit der mitgelieferten .hex-Datei auf."""
 import glob
+import html
 import os
 import shutil
 
@@ -44,9 +45,11 @@ def avrdude_args(conf: str, board: BoardType, port: str, baud: int, hexfile: str
 class FlashDialog(QDialog):
     """Der Port muss vorher geschlossen sein."""
 
-    def __init__(self, board: BoardType, port: str, parent=None):
+    def __init__(self, board: BoardType, port: str, parent=None, hexfile: str | None = None, note: str = ""):
+        """hexfile: selbst gebaute Firmware statt der mitgelieferten."""
         super().__init__(parent)
         self.board, self.port = board, port
+        self.hexfile = hexfile or hex_path(board)
         self.success = False
         self._bauds: list[int] = []
         self.setWindowTitle("Firmware aufspielen")
@@ -58,7 +61,8 @@ class FlashDialog(QDialog):
             f"<b>{board.name}</b> an <b>{port}</b><br><br>"
             "Das vorhandene Programm auf dem Arduino wird überschrieben. Währenddessen sind die Ausgänge "
             "kurz undefiniert – trenne vorher gefährliche Lasten (Motoren, Heizungen). "
-            "Stelle sicher, dass der Arduino-Typ stimmt, und ziehe das USB-Kabel nicht ab.")
+            "Stelle sicher, dass der Arduino-Typ stimmt, und ziehe das USB-Kabel nicht ab."
+            + (f"<br><br>{html.escape(note)}" if note else ""))
         info.setObjectName("Info")
         info.setWordWrap(True)
 
@@ -101,7 +105,7 @@ class FlashDialog(QDialog):
         if self.tool is None:
             self._fail("Das Programm avrdude wurde nicht gefunden.")
             self.start_btn.setEnabled(False)
-        elif not os.path.isfile(hex_path(board)):
+        elif not os.path.isfile(self.hexfile):
             self._fail(f"Die Firmware-Datei für {board.name} fehlt (aus dem Quellcode zuerst "
                        "packaging/build_firmware.py ausführen).")
             self.start_btn.setEnabled(False)
@@ -122,7 +126,7 @@ class FlashDialog(QDialog):
         baud = self._bauds.pop(0)
         self.status.setText(f"Übertrage Firmware ({baud} Baud) …")
         exe, conf = self.tool
-        self.proc.start(exe, avrdude_args(conf, self.board, self.port, baud, hex_path(self.board)))
+        self.proc.start(exe, avrdude_args(conf, self.board, self.port, baud, self.hexfile))
 
     def _output(self):
         text = bytes(self.proc.readAllStandardOutput().data()).decode(errors="replace")

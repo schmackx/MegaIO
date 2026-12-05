@@ -1,0 +1,10 @@
+{
+  "id": "ds3231temp",
+  "name": "DS3231 Temperatur",
+  "version": "1.0",
+  "info": "Beispielpaket: liest den Temperaturfühler der Uhr DS3231 (Auflösung 0,25 °C).",
+  "adresse": "0x68",
+  "werte": [
+    { "name": "Temperatur", "einheit": "°C", "faktor": 0.25, "stellen": 2 }
+  ]
+}

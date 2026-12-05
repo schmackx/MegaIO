@@ -50,6 +50,8 @@ Type: filesandordirs; Name: "{app}\_internal"
 [Files]
 Source: "..\dist\MegaIO\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\firmware\MegaIO\MegaIO.ino"; DestDir: "{app}\firmware\MegaIO"; Flags: ignoreversion
+Source: "..\firmware\MegaIO\megaio_treiber.h"; DestDir: "{app}\firmware\MegaIO"; Flags: ignoreversion
+Source: "..\examples\*"; DestDir: "{app}\examples"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\README.md"; DestDir: "{app}"; DestName: "LIESMICH.md"; Flags: ignoreversion
 
 [Icons]

@@ -87,7 +87,7 @@ class Tile(QWidget):
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         col = QColor(self.c.color)
         active = self.is_active()
-        is_input = self.c.kind in INPUT_KINDS or self.c.kind == "rfid"
+        is_input = self.c.kind in INPUT_KINDS or self.c.kind in ("rfid", "module")
         if not self.live and not self.edit:
             p.setOpacity(0.85 if current() == "light" else 0.65)
 
@@ -458,8 +458,28 @@ class RfidTile(Tile):
                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, detail)
 
 
+class ModuleTile(Tile):
+    """Messwert eines Zusatzmoduls (Treiberpaket)."""
+    interactive = False
+
+    def is_active(self):
+        return False
+
+    def paint_body(self, p, r, col, active):
+        value = self.board.values.get(self.c.id)
+        text = "keine Daten" if value is None else i2c.value_text(self.c, value)
+        f = QFont(self.font())
+        f.setPointSizeF(12 if value is None else 20)
+        f.setWeight(QFont.Weight.Bold)
+        p.setFont(f)
+        p.setPen(qcolor("muted") if value is None else accent_text(col))
+        p.drawText(QRectF(r.left(), r.bottom() - 54, r.width(), 40),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   QFontMetrics(f).elidedText(text, Qt.TextElideMode.ElideRight, int(r.width())))
+
+
 TILE_CLASSES = {
-    "lcd": DisplayTile, "oled": DisplayTile, "rfid": RfidTile,
+    "lcd": DisplayTile, "oled": DisplayTile, "rfid": RfidTile, "module": ModuleTile,
     "toggle": ToggleTile, "momentary": MomentaryTile, "pulse": PulseTile,
     "pwm": PwmTile, "input": InputTile, "analog": AnalogTile,
     "vswitch": ToggleTile, "vbutton": MomentaryTile,
