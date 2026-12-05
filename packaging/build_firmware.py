@@ -53,7 +53,9 @@ def build(board: str, core: str, gcc: str) -> None:
               "-I", os.path.join(core, "cores", "arduino"), "-I", os.path.join(core, "variants", variant)]
     cxx = ["-std=gnu++11", "-fpermissive", "-fno-exceptions", "-fno-threadsafe-statics"]
     with tempfile.TemporaryDirectory() as tmp:
-        sources = []
+        wire = os.path.join(core, "libraries", "Wire", "src")
+        common += ["-I", wire, "-I", os.path.join(wire, "utility")]
+        sources = [os.path.join(wire, "Wire.cpp"), os.path.join(wire, "utility", "twi.c")]
         for ext in ("*.c", "*.cpp", "*.S"):
             sources += glob.glob(os.path.join(core, "cores", "arduino", ext))
         objects = []
@@ -66,6 +68,7 @@ def build(board: str, core: str, gcc: str) -> None:
             else:
                 run(tool("avr-gcc"), *common, "-std=gnu11", "-fno-fat-lto-objects", src, "-o", obj)
             objects.append(obj)
+        wire_objects, objects = objects[:2], objects[2:]
         archive = os.path.join(tmp, "core.a")
         run(tool("avr-gcc-ar"), "rcs", archive, *objects)
 
@@ -80,13 +83,16 @@ def build(board: str, core: str, gcc: str) -> None:
 
         elf = os.path.join(tmp, "firmware.elf")
         run(tool("avr-gcc"), "-Os", "-flto", "-fuse-linker-plugin", "-Wl,--gc-sections", f"-mmcu={mcu}",
-            "-o", elf, obj, archive, "-lm")
+            "-o", elf, obj, *wire_objects, archive, "-lm")
         sizes = run(tool("avr-size"), "-A", elf)
         section = {p[0]: int(p[1]) for p in (l.split() for l in sizes.splitlines()) if len(p) >= 2 and p[1].isdigit()}
         flash = section.get(".text", 0) + section.get(".data", 0)
         ram = section.get(".data", 0) + section.get(".bss", 0)
         if flash > max_size:
             sys.exit(f"{board}: Firmware zu groß ({flash} von {max_size} Byte)")
+        max_ram = 6000 if mcu == "atmega2560" else 1600  # Rest bleibt für den Stack
+        if ram > max_ram:
+            sys.exit(f"{board}: zu wenig RAM frei ({ram} Byte belegt, höchstens {max_ram})")
         target = os.path.join(OUT, f"{board}.hex")
         run(tool("avr-objcopy"), "-O", "ihex", "-R", ".eeprom", elf, target)
         print(f"{board}: {flash} Byte Flash, {ram} Byte RAM -> {os.path.relpath(target, ROOT)}")

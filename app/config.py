@@ -14,9 +14,13 @@ KINDS = {
     "pwm": "Dimmer (PWM)",
     "input": "Eingang digital",
     "analog": "Eingang analog",
+    "lcd": "LCD-Display (HD44780)",
+    "oled": "OLED-Display 128×64",
+    "rfid": "RFID-Leser (PN532)",
 }
 OUTPUT_KINDS = {"toggle", "momentary", "pulse", "pwm"}
 INPUT_KINDS = {"input", "analog"}
+I2C_KINDS = {"lcd", "oled", "rfid"}  # hängen am I²C-Bus, haben eine Adresse statt eines Pins
 
 SWATCHES = ["#2f6f9f", "#3d8b5f", "#c08429", "#b4483f", "#7a5c99", "#2c8c8c", "#a85a7c", "#6b747c"]
 
@@ -50,6 +54,10 @@ class Control:
     scale_max: float = 100.0
     unit: str = "%"
     state: int = 0
+    address: int = 0  # I²C-Adresse
+    lcd_size: str = "20x4"
+    lines: list = field(default_factory=list)  # Displaytext, mit Platzhaltern wie {zeit}
+    cards: dict = field(default_factory=dict)  # RFID: UID -> Name
 
     @staticmethod
     def from_dict(d: dict) -> "Control":

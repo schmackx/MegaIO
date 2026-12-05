@@ -58,6 +58,17 @@ Die App startet immer in der Rolle **Benutzer**. Zum Umstellen musst du dich als
 - **Log** blendet die Kommunikation mit dem Arduino ein.
 - **Sonne / Mond** wechselt zwischen hellem und dunklem Design. Die Wahl wird gespeichert.
 
+## I²C-Geräte (Displays, RFID)
+| Gerät | Übliche Adresse |
+|---|---|
+| LCD HD44780 mit I²C-Adapter, 4×20 oder 2×16 | 0x27 oder 0x3F |
+| OLED 128×64 (SSD1306 / SSD1315) | 0x3C oder 0x3D |
+| RFID/NFC-Leser PN532 (Schalter auf dem Modul auf I²C stellen) | 0x24 |
+
+**Anschluss** (vorher USB abziehen): VCC → die auf dem Modul angegebene Versorgung (LCD meist 5V, bei OLED und PN532 oft 3,3–5 V), GND → GND, SDA → D20 (Mega) bzw. A4 (Uno/Nano), SCL → D21 bzw. A5. Alle Geräte hängen parallel an diesen vier Leitungen.
+
+In der App: **Bearbeiten** → **+** → **I²C-Gerät**. **Geräte suchen** zeigt die gefundenen Adressen (Arduino muss verbunden sein). Auf Displays kannst du Platzhalter verwenden: `{zeit}`, `{datum}`, `{karte}` und den Namen eines Elements, z. B. `{Lampe}`. Beim Verbindungsverlust zeigen die Displays „Keine Verbindung“. Der RFID-Leser zeigt aufgelegte Karten an; Kartennummern sind kopierbar und kein sicherer Schlüssel.
+
 ## Element-Typen
 | Typ | Funktion |
 |---|---|
@@ -116,5 +127,6 @@ Die App sendet zeilenweise Text mit 115200 Baud:
 - `MODE p OUT lvl`, `MODE p IN|INPU|AIN|NONE`
 - `SET p 0|1`, `PWM p 0..255`, `PULSE p ms lvl`
 - `FS p -1|0|1`, `TIMEOUT ms`, `RESET`, `SAFE`, `GET`, `PING`, `HELLO`
+- I²C: `I2C SCAN`, `DSP adr LCD sp z|OLED|OFF`, `TXT adr zeile text`, `NFC adr|OFF`
 
-Der Arduino meldet zurück: `S p v` (digital), `P p v` (PWM), `IN p v`, `A p v`, `FAILSAFE`, `ERR …`
+Der Arduino meldet zurück: `S p v` (digital), `P p v` (PWM), `IN p v`, `A p v`, `FAILSAFE`, `I2C adr` / `I2C END`, `I2COK adr 0`, `I2CERR adr 0`, `CARD uid`, `ERR …`

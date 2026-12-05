@@ -31,7 +31,7 @@ def handle(line):
     if cmd == "PING":
         out("PONG")
     elif cmd == "HELLO":
-        out("READY MEGAIO 2 MEGA")
+        out("READY MEGAIO 3 MEGA")
     elif cmd == "RESET":
         mode.clear(); val.clear(); fs.clear(); pulse.clear()
     elif cmd == "TIMEOUT":
@@ -49,6 +49,16 @@ def handle(line):
             mode[p] = a[2]
             val[p] = int(a[3]) if len(a) > 3 else 0
             out(f"{'S' if a[2] == 'OUT' else 'IN' if a[2].startswith('IN') else 'A'} {p} {val[p]}")
+    elif cmd == "I2C":
+        for adr in (36, 39, 60):
+            out(f"I2C {adr}")
+        out("I2C END")
+    elif cmd in ("DSP", "TXT"):
+        pass
+    elif cmd == "NFC":
+        if a[1] != "OFF":
+            out(f"I2COK {a[1]} 0")
+            out("CARD DEADBEEF")
     elif cmd == "FS":
         fs[p] = int(a[2])
     elif cmd == "SET":
@@ -69,7 +79,7 @@ def failsafe():
     out("FAILSAFE")
 
 
-out("READY MEGAIO 2 MEGA")
+out("READY MEGAIO 3 MEGA")
 buf, t_in, t_a = b"", time.time(), time.time()
 while True:
     r, _, _ = select.select([master], [], [], 0.02)

@@ -10,9 +10,9 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QFileD
                                QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
                                QScrollArea, QToolButton, QVBoxLayout, QWidget)
 
-from . import __version__, boards
+from . import __version__, boards, i2c
 from .auth import LoginDialog, NewPasswordDialog, has_password
-from .config import OUTPUT_KINDS, AppConfig, Control, Profile, new_id
+from .config import I2C_KINDS, OUTPUT_KINDS, AppConfig, Control, Profile, new_id
 from .editor import ControlDialog, SettingsDialog
 from .flash import FlashDialog
 from .icons import export_images, icon, import_images
@@ -32,6 +32,8 @@ class MainWindow(QMainWindow):
         self.link = SerialLink(self)
         self._fw_board: boards.BoardType | None = None  # was der verbundene Arduino meldet
         self._flashing = False
+        self._i2c_ok = False  # Firmware kann I²C
+        self._shown: dict[tuple[int, int], str] = {}  # (Adresse, Zeile) -> zuletzt gesendeter Text
         self._held: dict[int, Control] = {}
         self._ports: list[tuple[str, str]] = []
 
@@ -75,6 +77,11 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         self.statusBar().showMessage("Bereit")
 
+        self.display_timer = QTimer(self)
+        self.display_timer.setInterval(300)
+        self.display_timer.timeout.connect(self._update_displays)
+        self.display_timer.start()
+
         # Signale
         self.board.action.connect(self._on_action)
         self.board.edit_requested.connect(self._edit_control)
@@ -92,7 +99,10 @@ class MainWindow(QMainWindow):
         L.input_state.connect(self._on_input)
         L.analog_state.connect(self._on_analog)
         L.device_error.connect(self._on_device_error)
+        L.card.connect(self._on_card)
+        L.i2c_status.connect(self._on_i2c_status)
         L.failsafe.connect(lambda: self.statusBar().showMessage("Arduino hat den Failsafe ausgelöst", 6000))
+        L.failsafe.connect(self._shown.clear)  # Displays danach neu beschreiben
 
         self.board.set_profile(cfg.profile())
         self._refresh_profiles()
@@ -137,6 +147,8 @@ class MainWindow(QMainWindow):
         self.connect_btn.clicked.connect(self._toggle_connect)
         self.pill = QLabel()
         self.pill.setObjectName("Pill")
+        self.pill.setMinimumWidth(96)
+        self.pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         h.addWidget(logo)
         h.addSpacing(6)
@@ -340,6 +352,7 @@ class MainWindow(QMainWindow):
 
     def _on_ready(self, ver: str, fw_board: str):
         self._fw_board = boards.by_fw_name(fw_board)
+        self._i2c_ok = ver.isdigit() and int(ver) >= i2c.MIN_FIRMWARE
         self._set_pill("on", "Verbunden")
         self.connect_btn.setText("Trennen")
         self.board.set_live(True)
@@ -374,7 +387,9 @@ class MainWindow(QMainWindow):
     def _configure_control(self, c: Control):
         send = self.link.send
         inv = int(c.inverted)
-        if c.kind in OUTPUT_KINDS:
+        if c.kind in I2C_KINDS:
+            self._configure_i2c(c)
+        elif c.kind in OUTPUT_KINDS:
             start = c.state if (c.restore and c.kind in ("toggle", "pwm")) else 0
             if c.kind == "pwm":
                 send(f"MODE {c.pin} OUT {inv}")
@@ -389,6 +404,57 @@ class MainWindow(QMainWindow):
         elif c.kind == "analog":
             send(f"MODE {c.pin} AIN")
 
+    def _configure_i2c(self, c: Control):
+        if not self._i2c_ok:
+            self.statusBar().showMessage("I²C braucht neue Firmware: Einstellungen → Firmware aufspielen.", 8000)
+            return
+        if c.kind == "rfid":
+            self.link.send(f"NFC {c.address}", 20)
+            return
+        cols, rows = i2c.dims(c)
+        kind = f"LCD {cols} {rows}" if c.kind == "lcd" else "OLED"
+        self.link.send(f"DSP {c.address} {kind}", 60)  # Einrichten dauert ein paar Millisekunden
+        for key in [k for k in self._shown if k[0] == c.address]:
+            del self._shown[key]
+
+    def _release_control(self, c: Control):
+        """Gerät bzw. Pin eines entfernten oder geänderten Elements freigeben."""
+        if not self.link.is_ready:
+            return
+        if c.kind not in I2C_KINDS:
+            self.link.send(f"MODE {c.pin} NONE")
+        elif self._i2c_ok:
+            self.link.send("NFC OFF" if c.kind == "rfid" else f"DSP {c.address} OFF")
+
+    def _update_displays(self):
+        for c in self.profile.controls:
+            if c.kind not in ("lcd", "oled"):
+                continue
+            tile = self.board.tiles.get(c.id)
+            if tile:
+                tile.update()
+            if not (self.link.is_ready and self._i2c_ok):
+                continue
+            for row, text in enumerate(i2c.render(c, self.profile, self.board.values, self.board.last_card)):
+                if self._shown.get((c.address, row)) != text:
+                    self._shown[(c.address, row)] = text
+                    self.link.send(f"TXT {c.address} {row} {text}")
+
+    def _on_card(self, uid: str):
+        for c in self.profile.controls:
+            if c.kind == "rfid":
+                self.board.cards[c.id] = (uid, time.strftime("%H:%M:%S"))
+                self.board.last_card = c.cards.get(uid) or uid
+                tile = self.board.tiles.get(c.id)
+                if tile:
+                    tile.update()
+
+    def _on_i2c_status(self, address: int, ok: bool):
+        if ok:
+            self.statusBar().showMessage(f"I²C-Gerät 0x{address:02X} bereit", 4000)
+        else:
+            self._on_device_error(f"I²C-Gerät 0x{address:02X} antwortet nicht – Verkabelung und Adresse prüfen.")
+
     def _configure_all(self) -> bool:
         if not self.link.is_ready:
             return False
@@ -402,6 +468,7 @@ class MainWindow(QMainWindow):
             self.link.close("Falscher Arduino-Typ", safe=True)
             QTimer.singleShot(0, lambda: QMessageBox.warning(self, "Falscher Arduino-Typ", message))
             return False
+        self._shown.clear()
         self.link.send("RESET")
         self.link.send(f"TIMEOUT {self.cfg.timeout_ms}")
         for c in self.profile.controls:
@@ -475,15 +542,14 @@ class MainWindow(QMainWindow):
     def _edit_control(self, c: Control):
         if not self._require_admin():
             return
-        old_pin = c.pin
-        dlg = ControlDialog(c, self.profile, self)
+        old = copy.copy(c)
+        dlg = ControlDialog(c, self.profile, self, link=self.link)
         if dlg.exec() != ControlDialog.DialogCode.Accepted:
             return
         if dlg.deleted:
             self.profile.controls.remove(c)
             self.board.values.pop(c.id, None)
-            if self.link.is_ready:
-                self.link.send(f"MODE {old_pin} NONE")
+            self._release_control(old)
         else:
             kind_changed = dlg.c.kind != c.kind
             self._apply_edit(c, dlg.c)
@@ -491,8 +557,8 @@ class MainWindow(QMainWindow):
                 c.state = 0
                 self.board.values.pop(c.id, None)
             if self.link.is_ready:
-                if old_pin != c.pin:
-                    self.link.send(f"MODE {old_pin} NONE")
+                if (old.pin, old.address, old.kind) != (c.pin, c.address, c.kind):
+                    self._release_control(old)
                 self._configure_control(c)
         self._schedule_save()
         self.board.rebuild()
@@ -506,7 +572,10 @@ class MainWindow(QMainWindow):
         pin = next((p for p in preferred if p not in used),
                    next((p for p in board.digital_pins if p not in used), 2))
         c = Control(new_id(), "Neues Element", "toggle", pin, row, col)
-        dlg = ControlDialog(c, self.profile, self, is_new=True)
+        if any(o.kind in I2C_KINDS for o in self.profile.controls):
+            used |= {board.sda, board.scl}
+            c.pin = next((p for p in preferred if p not in used), c.pin)
+        dlg = ControlDialog(c, self.profile, self, is_new=True, link=self.link)
         if dlg.exec() != ControlDialog.DialogCode.Accepted:
             return
         new = dlg.c
@@ -549,7 +618,14 @@ class MainWindow(QMainWindow):
         old, new = boards.get(self.profile.board), boards.get(key)
         if old.key == new.key:
             return False
-        moved = {c.id: boards.remap_pin(c.pin, old, new, c.kind) for c in self.profile.controls}
+        bus = {new.sda, new.scl} if any(c.kind in I2C_KINDS for c in self.profile.controls) else set()
+        moved = {}
+        for c in self.profile.controls:
+            if c.kind in I2C_KINDS:
+                moved[c.id] = -1  # hat eine Adresse statt eines Pins
+            else:
+                pin = boards.remap_pin(c.pin, old, new, c.kind)
+                moved[c.id] = None if pin in bus else pin
         problems = [f"• {c.name} ({old.pin_label(c.pin)})" for c in self.profile.controls if moved[c.id] is None]
         if problems:
             QMessageBox.warning(

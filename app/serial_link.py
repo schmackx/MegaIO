@@ -5,7 +5,7 @@ import time
 from PySide6.QtCore import QIODevice, QObject, Qt, QTimer, Signal
 from PySide6.QtSerialPort import QSerialPort, QSerialPortInfo
 
-FIRMWARE_VERSION = "2"  # muss zu FW_VERSION in MegaIO.ino passen
+FIRMWARE_VERSION = "3"  # muss zu FW_VERSION in MegaIO.ino passen
 ARDUINO_VIDS = {0x2341, 0x2A03, 0x1A86, 0x10C4, 0x0403}  # Arduino, CH340, CP210x, FTDI
 
 
@@ -23,6 +23,10 @@ class SerialLink(QObject):
     analog_state = Signal(int, int)
     device_error = Signal(str)
     failsafe = Signal()
+    i2c_found = Signal(int)
+    i2c_done = Signal()
+    i2c_status = Signal(int, bool)  # Adresse, antwortet
+    card = Signal(str)  # UID der RFID-Karte
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -34,6 +38,7 @@ class SerialLink(QObject):
         self.is_ready = False
         self._last_rx = 0.0
         self._hello_tries = 0
+        self._pause_until = 0.0
 
         self._flush_t = QTimer(self)
         self._flush_t.setTimerType(Qt.TimerType.PreciseTimer)
@@ -88,6 +93,7 @@ class SerialLink(QObject):
         self._queue.clear()
         self.is_ready = False
         self._hello_tries = 0
+        self._pause_until = 0.0
         self._last_rx = time.monotonic()
         self._flush_t.start()
         self._hello_t.start(1800)  # Mega macht beim Öffnen einen Reset
@@ -109,18 +115,29 @@ class SerialLink(QObject):
         if was_open:
             self.closed.emit(reason)
 
-    def send(self, line: str) -> None:
+    def send(self, line: str, pause_ms: int = 0) -> None:
+        """pause_ms: danach so lange nichts senden (für Befehle, die den Arduino kurz beschäftigen)."""
         if not self.port.isOpen():
             return
         self._queue.append(line)
+        if pause_ms:
+            self._queue.append(f"~{pause_ms}")
         if line != "PING":
             self.tx.emit(line)
 
     # -------------------------------------------------------------- intern
     def _flush(self):
         budget = 32  # der Arduino hat nur 64 Byte Empfangspuffer
+        if time.monotonic() < self._pause_until:
+            return
         while self._queue and budget > 0:
-            data = (self._queue.pop(0) + "\n").encode()
+            if self._queue[0].startswith("~"):
+                self._pause_until = time.monotonic() + int(self._queue.pop(0)[1:]) / 1000
+                return
+            data = (self._queue[0] + "\n").encode()
+            if budget < 32 and len(data) > budget:
+                return  # lange Zeilen (Displaytext) erst im nächsten Takt
+            self._queue.pop(0)
             self.port.write(data)
             budget -= len(data)
 
@@ -171,6 +188,15 @@ class SerialLink(QObject):
                 self.input_state.emit(int(parts[1]), int(parts[2]))
             elif cmd == "A":
                 self.analog_state.emit(int(parts[1]), int(parts[2]))
+            elif cmd == "I2C":
+                if parts[1] == "END":
+                    self.i2c_done.emit()
+                else:
+                    self.i2c_found.emit(int(parts[1]))
+            elif cmd in ("I2COK", "I2CERR"):
+                self.i2c_status.emit(int(parts[1]), cmd == "I2COK")
+            elif cmd == "CARD":
+                self.card.emit(parts[1])
             elif cmd == "FAILSAFE":
                 self.failsafe.emit()
             elif cmd == "ERR":

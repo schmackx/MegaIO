@@ -3,8 +3,8 @@ from PySide6.QtGui import QColor, QDrag, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (QApplication, QGridLayout, QHBoxLayout, QSlider, QVBoxLayout,
                                QWidget)
 
-from . import boards
-from .config import KINDS, OUTPUT_KINDS, Control, Profile
+from . import boards, i2c
+from .config import I2C_KINDS, INPUT_KINDS, KINDS, OUTPUT_KINDS, Control, Profile
 from .icons import paint_symbol, pixmap
 from .theme import accent_text, color, current, on_color, qcolor
 
@@ -60,6 +60,8 @@ class Tile(QWidget):
         return self.c.off_text or "AUS"
 
     def subtitle(self) -> str:
+        if self.c.kind in I2C_KINDS:
+            return f"I²C 0x{self.c.address:02X} · {KINDS[self.c.kind]}"
         direction = "Ausgang" if self.c.kind in OUTPUT_KINDS else "Eingang"
         pin = boards.get(self.board.profile.board).pin_label(self.c.pin)
         s = f"{direction} {pin} · {KINDS.get(self.c.kind, self.c.kind).replace('Eingang ', '')}"
@@ -74,7 +76,7 @@ class Tile(QWidget):
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         col = QColor(self.c.color)
         active = self.is_active()
-        is_input = self.c.kind not in OUTPUT_KINDS
+        is_input = self.c.kind in INPUT_KINDS or self.c.kind == "rfid"
         if not self.live and not self.edit:
             p.setOpacity(0.85 if current() == "light" else 0.65)
 
@@ -390,7 +392,63 @@ class PwmTile(Tile):
                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, txt)
 
 
+class DisplayTile(Tile):
+    """Vorschau dessen, was auf dem Display steht."""
+    interactive = False
+
+    def is_active(self):
+        return False
+
+    def paint_body(self, p, r, col, active):
+        cols, rows = i2c.dims(self.c)
+        area = QRectF(r.left(), r.top() + 60, r.width(), r.height() - 70)
+        p.fillRect(area, qcolor("log_bg"))
+        f = QFont("Consolas")
+        f.setStyleHint(QFont.StyleHint.Monospace)
+        line_h = min(15.0, max(9.0, (area.height() - 6) / rows))
+        f.setPixelSize(int(line_h - 1))
+        p.setFont(f)
+        p.setPen(qcolor("text"))
+        p.save()
+        p.setClipRect(area)
+        for i, text in enumerate(i2c.render(self.c, self.board.profile, self.board.values, self.board.last_card)):
+            p.drawText(QRectF(area.left() + 6, area.top() + 3 + i * line_h, area.width() - 12, line_h),
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
+        p.restore()
+
+
+class RfidTile(Tile):
+    interactive = False
+
+    def is_active(self):
+        return False
+
+    def paint_body(self, p, r, col, active):
+        card = self.board.cards.get(self.c.id)
+        if card:
+            uid, when = card
+            main = self.c.cards.get(uid) or ("Unbekannte Karte" if self.c.cards else uid)
+            detail = f"{uid} · {when}"
+        else:
+            main, detail = "Keine Karte", "Karte an den Leser halten"
+        f = QFont(self.font())
+        f.setPointSizeF(12)
+        f.setWeight(QFont.Weight.Bold)
+        p.setFont(f)
+        p.setPen(accent_text(col) if card else qcolor("muted"))
+        p.drawText(QRectF(r.left(), r.bottom() - 58, r.width(), 24),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   QFontMetrics(f).elidedText(main, Qt.TextElideMode.ElideRight, int(r.width())))
+        f.setPointSizeF(8.5)
+        f.setWeight(QFont.Weight.Normal)
+        p.setFont(f)
+        p.setPen(qcolor("muted"))
+        p.drawText(QRectF(r.left(), r.bottom() - 32, r.width(), 20),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, detail)
+
+
 TILE_CLASSES = {
+    "lcd": DisplayTile, "oled": DisplayTile, "rfid": RfidTile,
     "toggle": ToggleTile, "momentary": MomentaryTile, "pulse": PulseTile,
     "pwm": PwmTile, "input": InputTile, "analog": AnalogTile,
 }
@@ -463,6 +521,8 @@ class Board(QWidget):
         self.setObjectName("Board")
         self.profile: Profile | None = None
         self.values: dict[str, int] = {}
+        self.cards: dict[str, tuple[str, str]] = {}  # RFID-Element -> (UID, Uhrzeit)
+        self.last_card = ""  # Name bzw. UID, für den Platzhalter {karte}
         self.live = False
         self.edit = False
         self.tile_h = 130
@@ -478,6 +538,8 @@ class Board(QWidget):
     def set_profile(self, profile: Profile):
         self.profile = profile
         self.values = {}
+        self.cards = {}
+        self.last_card = ""
         self.rebuild()
 
     # -------------------------------------------------------------- layout
