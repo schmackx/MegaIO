@@ -25,6 +25,8 @@ from app.config import AppConfig, Control, demo_profile  # noqa: E402
 from app.editor import ControlDialog, SettingsDialog  # noqa: E402
 from app.theme import app_font, apply_theme  # noqa: E402
 
+# Immer derselbe erfundene Port, egal was an diesem PC steckt
+window.SerialLink.available_ports = staticmethod(lambda: [("COM3", "Arduino Mega 2560")])
 OUT = os.path.join(ROOT, "docs", "bilder")
 os.makedirs(OUT, exist_ok=True)
 app.setFont(app_font())
@@ -51,10 +53,6 @@ def connected(w):
     for line in ("LG INFO 0 0 0 64", "S 22 1", "S 23 0", "S 24 0", "S 25 1", "P 9 165", "IN 30 0", "A 54 668"):
         w.link._handle(line)
     w.statusBar().showMessage("Arduino bereit (Firmware v7)")
-    w.port_combo.blockSignals(True)
-    w.port_combo.clear()
-    w.port_combo.addItem("COM3 · Arduino Mega 2560", "COM3")
-    w.port_combo.blockSignals(False)
 
 
 cfg = AppConfig(path=os.path.join(tempfile.mkdtemp(), "config.json"))
@@ -143,6 +141,8 @@ w.setWindowState(Qt.WindowState.WindowNoState)
 w.is_admin = False
 w._update_role()
 w.resize(800, 440)
+wait()
+w.statusBar().showMessage("Arduino bereit (Firmware v7)")
 shot(w, "klein")
 w.close()
 print("Bilder in", OUT)
