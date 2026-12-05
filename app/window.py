@@ -308,6 +308,12 @@ class MainWindow(QMainWindow):
             self.bar_layout.activate()
             if self.bar_layout.totalMinimumSize().width() <= self.width():
                 break
+        # freien Platz nutzen, damit der Profilname ganz zu lesen ist
+        combo = self.profile_combo
+        wanted = min(combo.fontMetrics().horizontalAdvance(combo.currentText()) + 72, 210)
+        free = self.width() - self.bar_layout.totalMinimumSize().width()
+        if mode < 3 and wanted > combo.minimumWidth() and free > 0:
+            combo.setMinimumWidth(min(wanted, combo.minimumWidth() + free))
         self.log.setFixedHeight(max(70, min(170, self.height() // 4)))
 
     def resizeEvent(self, ev):
@@ -1154,6 +1160,7 @@ class MainWindow(QMainWindow):
         for p in self.cfg.profiles:
             self.profile_combo.addItem(p.name)
         self.profile_combo.setCurrentText(self.cfg.active)
+        QTimer.singleShot(0, self, self._adapt)
 
     def _choose_profile(self, name: str):
         """Auswahl in der Topbar – ein Profilwechsel stellt alle Pins um."""

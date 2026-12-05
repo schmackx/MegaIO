@@ -84,6 +84,7 @@ def build(board: str, tools: Toolchain, sketch: str, target: str, packages=(), l
     packages: Treiberpakete (drivers.Package). Ohne Pakete entsteht die normale Firmware.
     """
     mcu, macro, variant, max_size = TARGETS[board]
+    sketch, target = os.path.abspath(sketch), os.path.abspath(target)  # der Compiler läuft in einem anderen Ordner
     if packages and board not in DRIVER_BOARDS:
         raise BuildError("Treiberpakete gehen nur mit dem Mega 2560.")
     core = tools.core

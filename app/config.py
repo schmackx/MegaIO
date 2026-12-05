@@ -75,8 +75,27 @@ class Control:
 
     @staticmethod
     def from_dict(d: dict) -> "Control":
-        known = {f.name for f in fields(Control)}
-        return Control(**{k: v for k, v in d.items() if k in known})
+        """Aus Datei laden. Falsche Typen werden zur Vorgabe, damit nichts Fremdes in die Befehle gerät."""
+        c = Control(str(d.get("id") or new_id()), str(d.get("name") or ""))
+        for f in fields(Control):
+            if f.name in ("id", "name") or d.get(f.name) is None:
+                continue
+            default, value = getattr(c, f.name), d[f.name]
+            try:
+                if isinstance(default, (list, dict)):
+                    value = type(default)(value) if isinstance(value, type(default)) else default
+                else:
+                    value = type(default)(value)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            setattr(c, f.name, value)
+        if c.kind not in KINDS:  # z. B. aus einer neueren Version: nie als Ausgang behandeln
+            c.kind, c.pullup = "input", False
+        c.row, c.col = min(max(c.row, 0), 200), min(max(c.col, 0), 15)
+        c.lines = [str(line) for line in c.lines[:8]]
+        c.scroll = [bool(s) for s in c.scroll[:8]]
+        c.cards = {str(k): str(v) for k, v in c.cards.items()}
+        return c
 
 
 @dataclass
@@ -96,7 +115,8 @@ class Profile:
     def from_dict(d: dict) -> "Profile":
         from .logic import clean, clean_networks  # logic.py baut auf diesem Modul auf
         blocks = clean(d.get("logic", []))
-        return Profile(networks=clean_networks(d.get("networks"), blocks), name=d.get("name", "Profil"), columns=int(d.get("columns", 4)),
+        return Profile(networks=clean_networks(d.get("networks"), blocks), name=str(d.get("name") or "Profil"),
+                       columns=min(max(int(d.get("columns", 4)), 1), 12),
                        logic=blocks,
                        board=str(d.get("board", "mega")),
                        controls=[Control.from_dict(c) for c in d.get("controls", [])])

@@ -1,6 +1,6 @@
 from PySide6.QtCore import QMimeData, QPoint, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QDrag, QFont, QFontMetrics, QPainter, QPen
-from PySide6.QtWidgets import (QApplication, QGridLayout, QHBoxLayout, QSlider, QVBoxLayout,
+from PySide6.QtWidgets import (QApplication, QGridLayout, QSlider, QVBoxLayout,
                                QWidget)
 
 from . import boards, i2c

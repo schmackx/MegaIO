@@ -187,6 +187,22 @@ def remove_block(blocks: list, bid: str) -> None:
         b["in"] = [None if link and link[0] == bid else link for link in b["in"]]
 
 
+def _clean_params(defaults: dict, given) -> dict:
+    """Parameter aus der Datei übernehmen, falsche Typen durch die Vorgabe ersetzen."""
+    result = dict(defaults)
+    for key, value in (given.items() if isinstance(given, dict) else ()):
+        if key not in defaults:
+            result[key] = value
+            continue
+        if value is None:
+            continue
+        try:
+            result[key] = type(defaults[key])(value)
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return result
+
+
 def clean(blocks) -> list:
     """Aus der Konfigurationsdatei geladene Bausteine prüfen, Unbekanntes weglassen."""
     result = []
@@ -199,7 +215,7 @@ def clean(blocks) -> list:
         links += [None] * (len(bt.inputs) - len(links))
         result.append({"id": str(b["id"]), "t": b["t"], "x": int(b.get("x", 0)), "y": int(b.get("y", 0)),
                        "ref": str(b.get("ref", "")), "net": str(b.get("net", "")),
-                       "p": {**bt.params, **dict(b.get("p", {}))}, "in": links})
+                       "p": _clean_params(bt.params, b.get("p")), "in": links})
     return result
 
 

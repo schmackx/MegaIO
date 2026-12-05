@@ -34,10 +34,32 @@ UninstallDisplayIcon={app}\MegaIO.exe
 UninstallDisplayName=MegaIO
 Compression=lzma2
 SolidCompression=yes
-WizardStyle=modern
+; Aussehen: dunkel wie die App, eigene Bilder (packaging\make_wizard_images.py)
+WizardStyle=modern dark windows11
+DisableWelcomePage=no
+WizardImageFile=..\build\wizard\large_100.png,..\build\wizard\large_150.png,..\build\wizard\large_200.png,..\build\wizard\large_250.png
+WizardSmallImageFile=..\build\wizard\small_58.png,..\build\wizard\small_87.png,..\build\wizard\small_116.png,..\build\wizard\small_145.png
 
 [Languages]
 Name: "german"; MessagesFile: "compiler:Languages\German.isl"
+
+[Messages]
+german.ClickNext=Mit "Weiter" geht es los, mit "Abbrechen" beendest du das Setup.
+german.SelectDirDesc=Wohin soll MegaIO installiert werden?
+german.SelectDirLabel3=MegaIO wird in diesen Ordner installiert.
+german.SelectDirBrowseLabel=Klicke auf "Weiter". Für einen anderen Ordner klicke auf "Durchsuchen".
+german.SelectTasksDesc=Was soll zusätzlich eingerichtet werden?
+german.SelectTasksLabel2=Wähle aus, was du möchtest, und klicke dann auf "Weiter".
+german.ReadyLabel1=Alles ist vorbereitet.
+german.ReadyLabel2a=Klicke auf "Installieren", um zu beginnen, oder auf "Zurück", um etwas zu ändern.
+german.ReadyLabel2b=Klicke auf "Installieren", um zu beginnen.
+german.InstallingLabel=Einen Moment, MegaIO wird installiert.
+german.ClickFinish=Klicke auf "Fertigstellen", um das Setup zu beenden.
+german.WelcomeLabel1=Willkommen bei MegaIO
+german.WelcomeLabel2=Version {#AppVersion} wird auf deinem PC eingerichtet.%n%nSchalte, dimme und überwache deinen Arduino Mega 2560, Uno oder Nano – mit Kacheln, Logik und Timern, ganz ohne Programmieren.%n%nAdmin-Rechte brauchst du nicht.
+german.FinishedHeadingLabel=MegaIO ist bereit
+german.FinishedLabel=Stecke den Arduino an, starte MegaIO und spiele einmal die Firmware auf (Einstellungen → Firmware aufspielen). Die Anleitung findest du im Startmenü.
+german.FinishedLabelNoIcons=Stecke den Arduino an, starte MegaIO und spiele einmal die Firmware auf (Einstellungen → Firmware aufspielen).
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
@@ -46,16 +68,22 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 ; Dateien der alten Version entfernen, damit beim Update nichts Veraltetes liegen bleibt.
 ; Die Einstellungen liegen woanders (%LOCALAPPDATA%\MegaIO\MegaIO) und bleiben erhalten.
 Type: filesandordirs; Name: "{app}\_internal"
+; bis 1.7.0 lag hier die README als Anleitung
+Type: files; Name: "{app}\LIESMICH.md"
 
 [Files]
 Source: "..\dist\MegaIO\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\firmware\MegaIO\MegaIO.ino"; DestDir: "{app}\firmware\MegaIO"; Flags: ignoreversion
 Source: "..\firmware\MegaIO\megaio_treiber.h"; DestDir: "{app}\firmware\MegaIO"; Flags: ignoreversion
 Source: "..\examples\*"; DestDir: "{app}\examples"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\README.md"; DestDir: "{app}"; DestName: "LIESMICH.md"; Flags: ignoreversion
+Source: "..\dist\installer\MegaIO-Anleitung-{#AppVersion}.pdf"; DestDir: "{app}"; DestName: "MegaIO-Anleitung.pdf"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\THIRD_PARTY.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\MegaIO"; Filename: "{app}\MegaIO.exe"
+Name: "{autoprograms}\MegaIO Anleitung"; Filename: "{app}\MegaIO-Anleitung.pdf"
 Name: "{autoprograms}\MegaIO Firmware (Arduino)"; Filename: "{app}\firmware\MegaIO"
 Name: "{autodesktop}\MegaIO"; Filename: "{app}\MegaIO.exe"; Tasks: desktopicon
 

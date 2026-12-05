@@ -8,3 +8,4 @@ core\  Teile von "Arduino AVR Boards" (GNU LGPL 2.1)
        Quelltexte: https://github.com/arduino/ArduinoCore-avr
 
 MegaIO ruft diese Programme nur als eigenständige Programme auf.
+Lizenztexte und Versionen: THIRD_PARTY.md und der Ordner "licenses" im Programmordner.

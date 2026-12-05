@@ -6,4 +6,4 @@ MegaIO ruft es nur als eigenstaendiges Programm auf.
 
 Quellcode und Lizenz: https://github.com/avrdudes/avrdude
 Die hier verwendete Version stammt aus dem Arduino-Paket: https://github.com/arduino/avrdude-build-script
-Lizenztext: https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
+Lizenztext: im Programmordner unter licenses\GPL-2.0.txt (oder https://www.gnu.org/licenses/old-licenses/gpl-2.0.html)
