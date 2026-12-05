@@ -2,12 +2,20 @@
 
 Mit dieser Desktop-App (Windows und Linux) schaltest du die Ausgänge eines Arduino Mega per USB. Die Bedienung geht mit Maus oder Touch. Jede Kachel lässt sich in der App frei einstellen.
 
+## Installation unter Windows
+1. Lade unter [Releases](https://github.com/schmackx/DesktopArduinoSteuerung/releases/latest) die Datei `MegaIO-Setup-x.y.z.exe` herunter.
+2. Starte sie. Python und Admin-Rechte brauchst du nicht.
+3. Zeigt Windows „Der Computer wurde durch Windows geschützt“, klicke auf **Weitere Informationen** und dann auf **Trotzdem ausführen**. Die Meldung kommt, weil der Installer nicht digital signiert ist.
+4. Spiele einmal die Firmware auf den Arduino (nächster Abschnitt). Nach der Installation findest du sie im Startmenü unter **MegaIO Firmware (Arduino)**.
+
+**Update:** Lade die neue Setup-Datei herunter, schließe MegaIO und starte das Setup. Es erkennt die vorhandene Version und aktualisiert sie. Profile, Einstellungen und Admin-Passwort bleiben erhalten. Die installierte Version steht in der Titelzeile.
+
 ## 1. Firmware aufspielen
 1. Öffne `firmware/MegaIO/MegaIO.ino` in der Arduino IDE.
 2. Wähle **Board: Arduino Mega or Mega 2560** und den richtigen Port, dann klicke auf **Hochladen**.
 3. Optionaler Test im Seriellen Monitor (115200 Baud, Zeilenende „Neue Zeile“): `HELLO` muss `READY MEGAIO 1` zurückgeben.
 
-## 2. App starten
+## 2. App aus dem Quellcode starten (für Entwickler und Linux)
 ```bash
 pip install -r requirements.txt
 python main.py
@@ -66,12 +74,26 @@ python tools/sim_mega.py              # gibt z. B. /dev/pts/3 aus
 MEGAIO_PORT=/dev/pts/3 python main.py
 ```
 
-## .exe bzw. Programm bauen
-```bash
-pip install pyinstaller
-pyinstaller --noconsole --onefile --name MegaIO main.py
+## Installer bauen und veröffentlichen (Windows)
+Einmalig nötig:
+```powershell
+py -m pip install -r requirements.txt pyinstaller
+winget install JRSoftware.InnoSetup
 ```
-Die fertige Datei liegt danach in `dist/`. Baue unter Windows für Windows und unter Linux für Linux.
+Neue Version veröffentlichen:
+1. Versionsnummer in `app/__init__.py` erhöhen, z. B. auf `1.1.0`. Dann committen und pushen.
+2. Installer bauen:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File packaging\build.ps1
+   ```
+3. Release mit dem Installer auf GitHub anlegen (Version anpassen):
+   ```powershell
+   gh release create v1.1.0 dist\installer\MegaIO-Setup-1.1.0.exe --title "MegaIO 1.1.0" --notes "Was ist neu?"
+   ```
+
+Die `AppId` in `packaging/MegaIO.iss` darf sich nie ändern, sonst wird aus dem Update eine zweite Installation.
+
+Unter Linux baust du das Programm mit `pyinstaller --noconsole --onefile --name MegaIO main.py`.
 
 ## Wo liegen die Einstellungen?
 Alles steht in einer `config.json`:

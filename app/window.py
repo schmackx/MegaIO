@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QFileD
                                QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
                                QScrollArea, QToolButton, QVBoxLayout, QWidget)
 
+from . import __version__
 from .auth import LoginDialog, NewPasswordDialog, has_password
 from .config import (DIGITAL_PINS, OUTPUT_KINDS, AppConfig, Control, Profile, new_id)
 from .editor import ControlDialog, SettingsDialog
@@ -23,7 +24,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.cfg = cfg
         self.is_admin = False  # Start immer als Benutzer, die Rolle wird nie gespeichert
-        self.setWindowTitle("MegaIO")
+        self.setWindowTitle(f"MegaIO {__version__}")
         self.setWindowIcon(make_icon())
         self.resize(1120, 740)
         self.link = SerialLink(self)
