@@ -116,6 +116,9 @@ class AppConfig:
     tile_height: int = 130
     active: str = "Standard"
     geometry: str = ""
+    theme: str = "dark"  # dark | light
+    admin_salt: str = ""
+    admin_hash: str = ""
     profiles: list[Profile] = field(default_factory=list)
     path: str = ""
 
@@ -144,7 +147,8 @@ class AppConfig:
         try:
             with open(path, encoding="utf-8") as f:
                 d = json.load(f)
-            for k in ("port", "autoconnect", "timeout_ms", "tile_height", "active", "geometry"):
+            for k in ("port", "autoconnect", "timeout_ms", "tile_height", "active", "geometry",
+                      "theme", "admin_salt", "admin_hash"):
                 if k in d:
                     setattr(cfg, k, d[k])
             cfg.profiles = [Profile.from_dict(p) for p in d.get("profiles", [])]
@@ -160,6 +164,7 @@ class AppConfig:
         d = {
             "port": self.port, "autoconnect": self.autoconnect, "timeout_ms": self.timeout_ms,
             "tile_height": self.tile_height, "active": self.active, "geometry": self.geometry,
+            "theme": self.theme, "admin_salt": self.admin_salt, "admin_hash": self.admin_hash,
             "profiles": [p.to_dict() for p in self.profiles],
         }
         tmp = self.path + ".tmp"

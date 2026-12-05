@@ -8,6 +8,8 @@ from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDialog, QDou
 
 from .config import (KINDS, OUTPUT_KINDS, PWM_PINS, SWATCHES, AppConfig, Control, Profile,
                      allowed_pins, pin_label)
+from .auth import NewPasswordDialog
+from .theme import color as theme_color
 
 
 def _row(*widgets, stretch=True) -> QWidget:
@@ -69,11 +71,11 @@ class ColorPicker(QWidget):
             c = b.property("swatch")
             sel = c.lower() == self.color.lower()
             b.setStyleSheet(f"QPushButton {{ background: {c}; border-radius: 14px; padding: 0;"
-                            f"border: {'3px solid #ffffff' if sel else '1px solid ' + c}; }}")
+                            f"border: {'3px solid ' + theme_color('strong') if sel else '1px solid ' + c}; }}")
         custom = self.color.lower() not in [s.lower() for s in SWATCHES]
         self.custom.setStyleSheet(
-            f"QPushButton {{ background: {self.color if custom else '#1c2030'}; padding: 0; border-radius: 8px;"
-            f"border: {'3px solid #ffffff' if custom else '1px solid #2a3040'}; }}")
+            f"QPushButton {{ background: {self.color if custom else theme_color('btn')}; padding: 0; border-radius: 8px;"
+            f"border: {'3px solid ' + theme_color('strong') if custom else '1px solid ' + theme_color('border')}; }}")
 
 
 class ControlDialog(QDialog):
@@ -308,6 +310,8 @@ class ControlDialog(QDialog):
 class SettingsDialog(QDialog):
     def __init__(self, cfg: AppConfig, profile: Profile, parent=None):
         super().__init__(parent)
+        self.cfg = cfg
+        self.password_changed = False
         self.setWindowTitle("Einstellungen")
         self.setMinimumWidth(480)
         title = QLabel("Einstellungen")
@@ -343,6 +347,10 @@ class SettingsDialog(QDialog):
         form.addRow("Spalten (Profil)", _row(self.columns))
         form.addRow("Kachelhöhe", _row(self.tile_h))
         form.addRow("", self.autoconnect)
+        password = QPushButton("Passwort ändern …")
+        password.setAutoDefault(False)
+        password.clicked.connect(self._change_password)
+        form.addRow("Admin", _row(password))
 
         buttons = QHBoxLayout()
         buttons.addStretch(1)
@@ -361,3 +369,8 @@ class SettingsDialog(QDialog):
         v.addWidget(title)
         v.addLayout(form)
         v.addLayout(buttons)
+
+    def _change_password(self):
+        # gilt sofort, auch wenn der Dialog danach abgebrochen wird
+        if NewPasswordDialog(self.cfg, self).exec() == QDialog.DialogCode.Accepted:
+            self.password_changed = True

@@ -16,6 +16,22 @@ Unter Windows reicht auch ein Doppelklick auf `start_windows.bat`. Unter Linux s
 
 **Nur unter Linux:** Damit du auf den USB-Port zugreifen darfst, musst du einmalig `sudo usermod -aG dialout $USER` ausführen und dich danach neu anmelden.
 
+## Benutzerrollen
+Die App startet immer in der Rolle **Benutzer**. Zum Umstellen musst du dich als **Admin** mit Passwort anmelden.
+
+| | Benutzer (ohne Passwort) | Admin (mit Passwort) |
+|---|---|---|
+| Kacheln bedienen, Tastenkürzel | ✔ | ✔ |
+| Verbinden/Trennen, Port wählen, Log, F11, Hell/Dunkel | ✔ | ✔ |
+| Bearbeiten (Elemente anlegen, ändern, verschieben, löschen) | – | ✔ |
+| Profile wechseln und verwalten | – | ✔ |
+| Einstellungen und Passwort ändern | – | ✔ |
+
+- Beim ersten Anmelden legst du das Admin-Passwort selbst fest (mindestens 4 Zeichen). Es gibt kein Standardpasswort.
+- Ein Klick auf **🔓 Admin** meldet dich wieder ab. Beim Neustart der App bist du automatisch abgemeldet.
+- **Passwort vergessen:** App schließen und in der `config.json` die Werte von `admin_salt` und `admin_hash` auf `""` setzen.
+- Der Schutz verhindert versehentliches oder unbefugtes Umstellen in der App. Wer die `config.json` am PC bearbeiten darf, kann ihn umgehen.
+
 ## Bedienung
 - Wähle oben den Port und klicke auf **Verbinden**. Ist der Arduino angesteckt, verbindet sich die App ab dem zweiten Mal automatisch.
 - Mit **✎ Bearbeiten** wechselst du in den Bearbeitungsmodus. Dort gilt: Kachel antippen = Einstellungen öffnen, Kachel ziehen = verschieben oder mit einer anderen tauschen, „+“ = neues Element anlegen.
@@ -23,6 +39,7 @@ Unter Windows reicht auch ein Doppelklick auf `start_windows.bat`. Unter Linux s
 - Unter **⋯** neben dem Profil kannst du Profile anlegen, duplizieren, umbenennen, löschen, exportieren und importieren.
 - **⚙** öffnet die Einstellungen: Failsafe-Zeit, Anzahl Spalten, Kachelhöhe und automatisches Verbinden.
 - **Log** blendet die Kommunikation mit dem Arduino ein.
+- **☀ / 🌙** wechselt zwischen hellem und dunklem Design. Die Wahl wird gespeichert.
 
 ## Element-Typen
 | Typ | Funktion |

@@ -10,10 +10,11 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QFileD
                                QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
                                QScrollArea, QToolButton, QVBoxLayout, QWidget)
 
+from .auth import LoginDialog, NewPasswordDialog, has_password
 from .config import (DIGITAL_PINS, OUTPUT_KINDS, AppConfig, Control, Profile, new_id)
 from .editor import ControlDialog, SettingsDialog
 from .serial_link import SerialLink
-from .theme import make_icon
+from .theme import apply_theme, current as current_theme, make_icon
 from .tiles import Board
 
 
@@ -21,6 +22,7 @@ class MainWindow(QMainWindow):
     def __init__(self, cfg: AppConfig):
         super().__init__()
         self.cfg = cfg
+        self.is_admin = False  # Start immer als Benutzer, die Rolle wird nie gespeichert
         self.setWindowTitle("MegaIO")
         self.setWindowIcon(make_icon())
         self.resize(1120, 740)
@@ -90,6 +92,8 @@ class MainWindow(QMainWindow):
         self.board.set_profile(cfg.profile())
         self._refresh_profiles()
         self._set_pill("off", "Getrennt")
+        self._update_role()
+        self._update_theme_button()
         self._refresh_ports()
 
         self.port_timer = QTimer(self)
@@ -111,14 +115,14 @@ class MainWindow(QMainWindow):
         bar.setObjectName("TopBar")
         bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         h = QHBoxLayout(bar)
-        h.setContentsMargins(20, 12, 20, 12)
-        h.setSpacing(10)
+        h.setContentsMargins(16, 12, 16, 12)
+        h.setSpacing(8)
 
         logo = QLabel("Mega<span style='color:#5b8cff'>IO</span>")
         logo.setObjectName("Logo")
         logo.setTextFormat(Qt.TextFormat.RichText)
         self.port_combo = QComboBox()
-        self.port_combo.setMinimumWidth(240)
+        self.port_combo.setMinimumWidth(190)
         self.port_combo.setToolTip("USB-Port des Arduino Mega")
         refresh = QToolButton()
         refresh.setText("⟳")
@@ -132,7 +136,7 @@ class MainWindow(QMainWindow):
         self.pill.setObjectName("Pill")
 
         h.addWidget(logo)
-        h.addSpacing(14)
+        h.addSpacing(6)
         h.addWidget(self.port_combo)
         h.addWidget(refresh)
         h.addWidget(self.connect_btn)
@@ -142,12 +146,11 @@ class MainWindow(QMainWindow):
         lab = QLabel("Profil")
         lab.setObjectName("Muted")
         self.profile_combo = QComboBox()
-        self.profile_combo.setMinimumWidth(160)
-        self.profile_combo.activated.connect(lambda _: self._switch_profile(self.profile_combo.currentText()))
+        self.profile_combo.setMinimumWidth(130)
+        self.profile_combo.activated.connect(lambda _: self._choose_profile(self.profile_combo.currentText()))
         pbtn = QToolButton()
         pbtn.setText("⋯")
         pbtn.setToolTip("Profile verwalten")
-        pbtn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(pbtn)
         menu.addAction("Neues Profil …", self._profile_new)
         menu.addAction("Duplizieren …", self._profile_duplicate)
@@ -156,7 +159,9 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         menu.addAction("Exportieren …", self._profile_export)
         menu.addAction("Importieren …", self._profile_import)
-        pbtn.setMenu(menu)
+        # kein pbtn.setMenu(): das Menü öffnet sich erst nach der Admin-Prüfung
+        pbtn.clicked.connect(lambda: self._require_admin() and
+                             menu.popup(pbtn.mapToGlobal(pbtn.rect().bottomLeft())))
 
         self.edit_btn = QPushButton("✎  Bearbeiten")
         self.edit_btn.setCheckable(True)
@@ -167,11 +172,17 @@ class MainWindow(QMainWindow):
         settings = QPushButton("⚙")
         settings.setToolTip("Einstellungen")
         settings.clicked.connect(self._settings)
+        self.theme_btn = QPushButton()
+        self.theme_btn.clicked.connect(self._toggle_theme)
+        self.role_btn = QPushButton()
+        self.role_btn.clicked.connect(self._toggle_role)
+        for b in (refresh, pbtn, settings, self.theme_btn):
+            b.setObjectName("Icon")
 
         for w in (lab, self.profile_combo, pbtn):
             h.addWidget(w)
-        h.addSpacing(10)
-        for w in (self.edit_btn, self.log_btn, settings):
+        h.addSpacing(2)
+        for w in (self.edit_btn, self.log_btn, settings, self.theme_btn, self.role_btn):
             h.addWidget(w)
         return bar
 
@@ -187,7 +198,56 @@ class MainWindow(QMainWindow):
     def _toggle_fullscreen(self):
         self.showNormal() if self.isFullScreen() else self.showFullScreen()
 
+    # =============================================================== rollen
+    def _require_admin(self) -> bool:
+        """True, wenn Admin. Sonst wird nach dem Passwort gefragt."""
+        if self.is_admin:
+            return True
+        self._release_held()
+        first = not has_password(self.cfg)
+        dlg = NewPasswordDialog(self.cfg, self) if first else LoginDialog(self.cfg, self)
+        if dlg.exec() != dlg.DialogCode.Accepted:
+            return False
+        if first:
+            self._save_now()
+        self.is_admin = True
+        self._update_role()
+        self.statusBar().showMessage("Als Admin angemeldet", 4000)
+        return True
+
+    def _logout(self):
+        self.edit_btn.setChecked(False)
+        self.is_admin = False
+        self._update_role()
+        self.statusBar().showMessage("Abgemeldet – jetzt als Benutzer", 4000)
+
+    def _toggle_role(self):
+        if self.is_admin:
+            self._logout()
+        else:
+            self._require_admin()
+
+    def _update_role(self):
+        self.role_btn.setText("🔓  Admin" if self.is_admin else "🔒  Benutzer")
+        self.role_btn.setToolTip("Klicken zum Abmelden" if self.is_admin else "Klicken, um dich als Admin anzumelden")
+
+    # =============================================================== design
+    def _toggle_theme(self):
+        self.cfg.theme = "light" if current_theme() == "dark" else "dark"
+        apply_theme(self.cfg.theme)
+        self._update_theme_button()
+        self.board.update()
+        self._schedule_save()
+
+    def _update_theme_button(self):
+        dark = current_theme() == "dark"
+        self.theme_btn.setText("☀" if dark else "🌙")
+        self.theme_btn.setToolTip("Helles Design" if dark else "Dunkles Design")
+
     def _toggle_edit(self, on: bool):
+        if on and not self._require_admin():
+            self.edit_btn.setChecked(False)
+            return
         self._release_held()
         self.board.set_edit(on)
         self.hint_wrap.setVisible(on)
@@ -366,6 +426,8 @@ class MainWindow(QMainWindow):
                 setattr(target, f.name, getattr(src, f.name))
 
     def _edit_control(self, c: Control):
+        if not self._require_admin():
+            return
         old_pin = c.pin
         dlg = ControlDialog(c, self.profile, self)
         if dlg.exec() != ControlDialog.DialogCode.Accepted:
@@ -389,6 +451,8 @@ class MainWindow(QMainWindow):
         self.board.rebuild()
 
     def _add_control(self, row: int, col: int):
+        if not self._require_admin():
+            return
         used = {c.pin for c in self.profile.controls}
         pin = next((p for p in range(22, 54) if p not in used),
                    next((p for p in DIGITAL_PINS if p not in used), 2))
@@ -406,8 +470,13 @@ class MainWindow(QMainWindow):
         self.board.rebuild()
 
     def _settings(self):
+        if not self._require_admin():
+            return
         dlg = SettingsDialog(self.cfg, self.profile, self)
-        if dlg.exec() != SettingsDialog.DialogCode.Accepted:
+        accepted = dlg.exec() == SettingsDialog.DialogCode.Accepted
+        if dlg.password_changed:
+            self._save_now()
+        if not accepted:
             return
         self.cfg.timeout_ms = dlg.timeout.value()
         self.cfg.autoconnect = dlg.autoconnect.isChecked()
@@ -426,6 +495,13 @@ class MainWindow(QMainWindow):
             self.profile_combo.addItem(p.name)
         self.profile_combo.setCurrentText(self.cfg.active)
 
+    def _choose_profile(self, name: str):
+        """Auswahl in der Topbar – ein Profilwechsel stellt alle Pins um."""
+        if name != self.cfg.active and not self._require_admin():
+            self.profile_combo.setCurrentText(self.cfg.active)
+            return
+        self._switch_profile(name)
+
     def _switch_profile(self, name: str):
         if name == self.cfg.active and self.board.profile is self.profile:
             return
@@ -442,12 +518,16 @@ class MainWindow(QMainWindow):
         return name if ok and name else None
 
     def _profile_new(self):
+        if not self._require_admin():
+            return
         name = self._ask_name("Neues Profil", self.cfg.unique_name("Profil"))
         if name:
             self.cfg.profiles.append(Profile(self.cfg.unique_name(name)))
             self._switch_profile(self.cfg.profiles[-1].name)
 
     def _profile_duplicate(self):
+        if not self._require_admin():
+            return
         name = self._ask_name("Profil duplizieren", self.cfg.unique_name(self.profile.name + " Kopie"))
         if name:
             p = copy.deepcopy(self.profile)
@@ -456,6 +536,8 @@ class MainWindow(QMainWindow):
             self._switch_profile(p.name)
 
     def _profile_rename(self):
+        if not self._require_admin():
+            return
         name = self._ask_name("Profil umbenennen", self.profile.name)
         if name and name != self.profile.name:
             name = self.cfg.unique_name(name)
@@ -465,6 +547,8 @@ class MainWindow(QMainWindow):
             self._schedule_save()
 
     def _profile_delete(self):
+        if not self._require_admin():
+            return
         if len(self.cfg.profiles) < 2:
             QMessageBox.information(self, "Profil löschen", "Das letzte Profil kann nicht gelöscht werden.")
             return
@@ -482,6 +566,8 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Exportiert: {path}", 4000)
 
     def _profile_import(self):
+        if not self._require_admin():
+            return
         path, _ = QFileDialog.getOpenFileName(self, "Profil importieren", "", "JSON (*.json)")
         if not path:
             return

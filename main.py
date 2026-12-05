@@ -3,7 +3,7 @@ import sys
 from PySide6.QtWidgets import QApplication
 
 from app.config import AppConfig
-from app.theme import QSS, app_font
+from app.theme import app_font, apply_theme
 from app.window import MainWindow
 
 
@@ -13,8 +13,8 @@ def main():
     app.setApplicationName("MegaIO")
     app.setStyle("Fusion")
     app.setFont(app_font())
-    app.setStyleSheet(QSS)
     cfg = AppConfig.load()
+    apply_theme(cfg.theme)
     w = MainWindow(cfg)
     w.show()
     sys.exit(app.exec())

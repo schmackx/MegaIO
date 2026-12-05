@@ -5,12 +5,9 @@ from PySide6.QtWidgets import (QApplication, QGridLayout, QHBoxLayout, QSlider, 
                                QWidget)
 
 from .config import KINDS, Control, Profile, pin_label
+from .theme import accent_text, current, qcolor
 
 MIME = "application/x-megaio-control"
-BG = QColor("#181c27")
-BORDER = QColor("#272d3c")
-TEXT = QColor("#e8eaf0")
-MUTED = QColor("#8a93a8")
 EDIT = QColor("#5b8cff")
 
 
@@ -76,7 +73,7 @@ class Tile(QWidget):
         col = QColor(self.c.color)
         active = self.is_active()
         if not self.live and not self.edit:
-            p.setOpacity(0.55)
+            p.setOpacity(0.8 if current() == "light" else 0.55)
 
         path = QPainterPath()
         path.addRoundedRect(r, 18, 18)
@@ -87,9 +84,8 @@ class Tile(QWidget):
             g.setColorAt(1, col.darker(135))
             p.fillPath(path, g)
         else:
-            bg = QColor(BG)
-            if self._hover and ((self.live and self.interactive) or self.edit):
-                bg = bg.lighter(122)
+            hover = self._hover and ((self.live and self.interactive) or self.edit)
+            bg = qcolor("tile_hover" if hover else "tile_bg")
             p.fillPath(path, bg)
             self.paint_tint(p, path, col)
             strip = QPainterPath()
@@ -101,14 +97,14 @@ class Tile(QWidget):
         if self.edit:
             pen = QPen(EDIT, 2, Qt.PenStyle.DashLine)
         elif active:
-            pen = QPen(col.lighter(135), 1.5)
+            pen = QPen(accent_text(col), 1.5)
         else:
-            pen = QPen(BORDER, 1)
+            pen = QPen(qcolor("tile_border"), 1)
         p.setPen(pen)
         p.drawPath(path)
 
-        fg = QColor("#ffffff") if filled else TEXT
-        muted = QColor(255, 255, 255, 200) if filled else MUTED
+        fg = QColor("#ffffff") if filled else qcolor("text")
+        muted = QColor(255, 255, 255, 200) if filled else qcolor("muted")
         left = r.left() + (18 if filled else 26)
         width = r.width() - (left - r.left()) - 16
 
@@ -156,10 +152,10 @@ class Tile(QWidget):
             c2 = QColor(col)
             c2.setAlpha(45)
             p.fillPath(path, c2)
-            p.setPen(col.lighter(130))
+            p.setPen(accent_text(col))
         else:
-            p.fillPath(path, QColor("#252a37"))
-            p.setPen(MUTED)
+            p.fillPath(path, qcolor("pill_bg"))
+            p.setPen(qcolor("muted"))
         p.drawText(pill, Qt.AlignmentFlag.AlignCenter, text)
 
     def paint_body(self, p, r, filled, fg, muted):
@@ -305,7 +301,7 @@ class InputTile(Tile):
                 p.drawEllipse(QRectF(cx - rr, cy - rr, rr * 2, rr * 2))
             p.setBrush(col.lighter(120))
         else:
-            p.setBrush(QColor("#2a3040"))
+            p.setBrush(qcolor("track"))
         p.setPen(Qt.PenStyle.NoPen)
         p.drawEllipse(QRectF(cx - rad, cy - rad, rad * 2, rad * 2))
 
@@ -329,21 +325,21 @@ class AnalogTile(Tile):
         f.setPointSizeF(20)
         f.setBold(True)
         p.setFont(f)
-        p.setPen(TEXT)
+        p.setPen(qcolor("text"))
         fm = QFontMetrics(f)
         box = QRectF(r.left() + 18, r.bottom() - 64, r.width() - 36, 36)
         p.drawText(box, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, val)
         f2 = QFont(self.font())
         f2.setPointSizeF(10)
         p.setFont(f2)
-        p.setPen(MUTED)
+        p.setPen(qcolor("muted"))
         ux = box.left() + fm.horizontalAdvance(val) + 6
         p.drawText(QRectF(ux, box.top() + 4, 80, 32), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                    f"{self.c.unit}   ({self.value})")
         bar = QRectF(r.left() + 18, r.bottom() - 22, r.width() - 36, 6)
         bp = QPainterPath()
         bp.addRoundedRect(bar, 3, 3)
-        p.fillPath(bp, QColor("#2a3040"))
+        p.fillPath(bp, qcolor("track"))
         frac = max(0.0, min(1.0, self.value / 1023.0))
         if frac > 0:
             fp = QPainterPath()
@@ -415,7 +411,7 @@ class PwmTile(Tile):
         f.setPointSizeF(15)
         f.setBold(True)
         p.setFont(f)
-        p.setPen(QColor(self.c.color).lighter(130) if self.value else MUTED)
+        p.setPen(accent_text(QColor(self.c.color)) if self.value else qcolor("muted"))
         pct = round(self.value * 100 / 255)
         txt = f"{pct} %" if self.value else (self.c.off_text or "AUS")
         right = r.right() - (48 if self.edit else 18)
@@ -446,12 +442,12 @@ class DropCell(QWidget):
         path.addRoundedRect(r, 18, 18)
         if self._hover:
             p.fillPath(path, QColor(91, 140, 255, 25))
-        p.setPen(QPen(QColor("#5b8cff") if self._hover else QColor("#2a3040"), 1.5, Qt.PenStyle.DashLine))
+        p.setPen(QPen(EDIT if self._hover else qcolor("track"), 1.5, Qt.PenStyle.DashLine))
         p.drawPath(path)
         f = QFont(self.font())
         f.setPointSizeF(20)
         p.setFont(f)
-        p.setPen(QColor("#5b8cff") if self._hover else QColor("#3a4258"))
+        p.setPen(EDIT if self._hover else qcolor("plus"))
         p.drawText(r, Qt.AlignmentFlag.AlignCenter, "+")
 
     def enterEvent(self, e):
