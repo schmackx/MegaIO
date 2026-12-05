@@ -1,0 +1,547 @@
+import copy
+import json
+import time
+from dataclasses import fields
+
+from PySide6.QtCore import QByteArray, QEvent, Qt, QTimer
+from PySide6.QtGui import QKeySequence, QShortcut, QWindow
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QFileDialog,
+                               QHBoxLayout, QInputDialog, QKeySequenceEdit, QLabel, QLineEdit,
+                               QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
+                               QScrollArea, QToolButton, QVBoxLayout, QWidget)
+
+from .config import (DIGITAL_PINS, OUTPUT_KINDS, AppConfig, Control, Profile, new_id)
+from .editor import ControlDialog, SettingsDialog
+from .serial_link import SerialLink
+from .theme import make_icon
+from .tiles import Board
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, cfg: AppConfig):
+        super().__init__()
+        self.cfg = cfg
+        self.setWindowTitle("MegaIO")
+        self.setWindowIcon(make_icon())
+        self.resize(1120, 740)
+        self.link = SerialLink(self)
+        self._held: dict[int, Control] = {}
+        self._ports: list[tuple[str, str]] = []
+
+        self.save_timer = QTimer(self)
+        self.save_timer.setSingleShot(True)
+        self.save_timer.setInterval(800)
+        self.save_timer.timeout.connect(self._save_now)
+
+        central = QWidget()
+        v = QVBoxLayout(central)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        v.addWidget(self._build_topbar())
+
+        self.hint = QLabel("✎   Bearbeitungsmodus  ·  Kachel antippen = bearbeiten  ·  ziehen = verschieben/tauschen"
+                           "  ·  „+“ = neues Element")
+        self.hint.setObjectName("Hint")
+        hint_wrap = QWidget()
+        hw = QHBoxLayout(hint_wrap)
+        hw.setContentsMargins(20, 14, 20, 0)
+        hw.addWidget(self.hint)
+        hint_wrap.hide()
+        self.hint_wrap = hint_wrap
+
+        self.board = Board()
+        self.board.tile_h = cfg.tile_height
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self.board)
+
+        self.log = QPlainTextEdit()
+        self.log.setObjectName("Log")
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(1000)
+        self.log.setFixedHeight(170)
+        self.log.hide()
+
+        v.addWidget(hint_wrap)
+        v.addWidget(scroll, 1)
+        v.addWidget(self.log)
+        self.setCentralWidget(central)
+        self.statusBar().showMessage("Bereit")
+
+        # Signale
+        self.board.action.connect(self._on_action)
+        self.board.edit_requested.connect(self._edit_control)
+        self.board.add_requested.connect(self._add_control)
+        self.board.changed.connect(self._schedule_save)
+        self.board.message.connect(lambda m: self.statusBar().showMessage(m, 4000))
+        L = self.link
+        L.opened.connect(lambda n: self._log("•", f"Port {n} geöffnet, warte auf Arduino …"))
+        L.ready.connect(self._on_ready)
+        L.closed.connect(self._on_closed)
+        L.rx.connect(lambda s: self._log("←", s))
+        L.tx.connect(lambda s: self._log("→", s))
+        L.output_state.connect(self._on_output)
+        L.pwm_state.connect(self._on_pwm)
+        L.input_state.connect(self._on_input)
+        L.analog_state.connect(self._on_analog)
+        L.device_error.connect(self._on_device_error)
+        L.failsafe.connect(lambda: self.statusBar().showMessage("Arduino hat den Failsafe ausgelöst", 6000))
+
+        self.board.set_profile(cfg.profile())
+        self._refresh_profiles()
+        self._set_pill("off", "Getrennt")
+        self._refresh_ports()
+
+        self.port_timer = QTimer(self)
+        self.port_timer.setInterval(2000)
+        self.port_timer.timeout.connect(self._poll_ports)
+        self.port_timer.start()
+
+        if cfg.geometry:
+            self.restoreGeometry(QByteArray.fromBase64(cfg.geometry.encode()))
+        QShortcut(QKeySequence("F11"), self, activated=self._toggle_fullscreen)
+        QApplication.instance().installEventFilter(self)
+
+        if cfg.autoconnect and cfg.port and any(p[0] == cfg.port for p in self._ports):
+            QTimer.singleShot(300, self._connect)
+
+    # ================================================================== UI
+    def _build_topbar(self) -> QWidget:
+        bar = QWidget()
+        bar.setObjectName("TopBar")
+        bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        h = QHBoxLayout(bar)
+        h.setContentsMargins(20, 12, 20, 12)
+        h.setSpacing(10)
+
+        logo = QLabel("Mega<span style='color:#5b8cff'>IO</span>")
+        logo.setObjectName("Logo")
+        logo.setTextFormat(Qt.TextFormat.RichText)
+        self.port_combo = QComboBox()
+        self.port_combo.setMinimumWidth(240)
+        self.port_combo.setToolTip("USB-Port des Arduino Mega")
+        refresh = QToolButton()
+        refresh.setText("⟳")
+        refresh.setToolTip("Ports neu suchen")
+        refresh.clicked.connect(self._refresh_ports)
+        self.connect_btn = QPushButton("Verbinden")
+        self.connect_btn.setObjectName("Primary")
+        self.connect_btn.setMinimumWidth(110)
+        self.connect_btn.clicked.connect(self._toggle_connect)
+        self.pill = QLabel()
+        self.pill.setObjectName("Pill")
+
+        h.addWidget(logo)
+        h.addSpacing(14)
+        h.addWidget(self.port_combo)
+        h.addWidget(refresh)
+        h.addWidget(self.connect_btn)
+        h.addWidget(self.pill)
+        h.addStretch(1)
+
+        lab = QLabel("Profil")
+        lab.setObjectName("Muted")
+        self.profile_combo = QComboBox()
+        self.profile_combo.setMinimumWidth(160)
+        self.profile_combo.activated.connect(lambda _: self._switch_profile(self.profile_combo.currentText()))
+        pbtn = QToolButton()
+        pbtn.setText("⋯")
+        pbtn.setToolTip("Profile verwalten")
+        pbtn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(pbtn)
+        menu.addAction("Neues Profil …", self._profile_new)
+        menu.addAction("Duplizieren …", self._profile_duplicate)
+        menu.addAction("Umbenennen …", self._profile_rename)
+        menu.addAction("Löschen", self._profile_delete)
+        menu.addSeparator()
+        menu.addAction("Exportieren …", self._profile_export)
+        menu.addAction("Importieren …", self._profile_import)
+        pbtn.setMenu(menu)
+
+        self.edit_btn = QPushButton("✎  Bearbeiten")
+        self.edit_btn.setCheckable(True)
+        self.edit_btn.toggled.connect(self._toggle_edit)
+        self.log_btn = QPushButton("Log")
+        self.log_btn.setCheckable(True)
+        self.log_btn.toggled.connect(lambda b: self.log.setVisible(b))
+        settings = QPushButton("⚙")
+        settings.setToolTip("Einstellungen")
+        settings.clicked.connect(self._settings)
+
+        for w in (lab, self.profile_combo, pbtn):
+            h.addWidget(w)
+        h.addSpacing(10)
+        for w in (self.edit_btn, self.log_btn, settings):
+            h.addWidget(w)
+        return bar
+
+    def _set_pill(self, state: str, text: str):
+        self.pill.setText(f"●  {text}")
+        self.pill.setProperty("state", state)
+        self.pill.style().unpolish(self.pill)
+        self.pill.style().polish(self.pill)
+
+    def _log(self, direction: str, text: str):
+        self.log.appendPlainText(f"{time.strftime('%H:%M:%S')}  {direction}  {text}")
+
+    def _toggle_fullscreen(self):
+        self.showNormal() if self.isFullScreen() else self.showFullScreen()
+
+    def _toggle_edit(self, on: bool):
+        self._release_held()
+        self.board.set_edit(on)
+        self.hint_wrap.setVisible(on)
+
+    @property
+    def profile(self) -> Profile:
+        return self.cfg.profile()
+
+    def _schedule_save(self):
+        self.save_timer.start()
+
+    def _save_now(self):
+        try:
+            self.cfg.save()
+        except OSError as e:
+            self.statusBar().showMessage(f"Speichern fehlgeschlagen: {e}", 6000)
+
+    # =============================================================== ports
+    def _refresh_ports(self):
+        self._ports = SerialLink.available_ports()
+        cur = self.port_combo.currentData() or self.cfg.port
+        self.port_combo.clear()
+        for name, desc in self._ports:
+            self.port_combo.addItem(f"{name}   –   {desc}" if desc else name, name)
+        if not self._ports:
+            self.port_combo.addItem("Kein Arduino gefunden", "")
+        idx = self.port_combo.findData(cur)
+        if idx >= 0:
+            self.port_combo.setCurrentIndex(idx)
+
+    def _poll_ports(self):
+        if self.link.is_open:
+            return
+        old = {p[0] for p in self._ports}
+        new = SerialLink.available_ports()
+        names = {p[0] for p in new}
+        if names != old:
+            self._refresh_ports()
+            if self.cfg.autoconnect and self.cfg.port in names - old:
+                self._connect()
+
+    def _toggle_connect(self):
+        if self.link.is_open:
+            self.link.close("Getrennt", safe=True)
+        else:
+            self._connect()
+
+    def _connect(self):
+        port = self.port_combo.currentData()
+        if not port:
+            self.statusBar().showMessage("Kein Port ausgewählt – ist der Arduino angesteckt?", 5000)
+            return
+        self.cfg.port = port
+        self._schedule_save()
+        self._set_pill("connecting", "Verbinde …")
+        self.connect_btn.setText("Abbrechen")
+        if not self.link.open(port):
+            self._set_pill("off", "Getrennt")
+            self.connect_btn.setText("Verbinden")
+
+    def _on_ready(self, ver: str):
+        self._set_pill("on", "Verbunden")
+        self.connect_btn.setText("Trennen")
+        self.board.set_live(True)
+        self._configure_all()
+        self.statusBar().showMessage(f"Arduino bereit (Firmware v{ver})", 5000)
+
+    def _on_closed(self, reason: str):
+        self._release_held()
+        self._set_pill("off", "Getrennt")
+        self.connect_btn.setText("Verbinden")
+        self.board.set_live(False)
+        if reason:
+            self.statusBar().showMessage(reason, 8000)
+            self._log("•", reason)
+
+    def _on_device_error(self, msg: str):
+        self.statusBar().showMessage(msg, 6000)
+        self._log("!", msg)
+
+    # ========================================================= pin config
+    def _fs_level(self, c: Control) -> int:
+        if c.failsafe == "keep":
+            return -1
+        on = 1 if c.failsafe == "on" else 0
+        return on ^ int(c.inverted)
+
+    def _configure_control(self, c: Control):
+        send = self.link.send
+        inv = int(c.inverted)
+        if c.kind in OUTPUT_KINDS:
+            start = c.state if (c.restore and c.kind in ("toggle", "pwm")) else 0
+            if c.kind == "pwm":
+                send(f"MODE {c.pin} OUT {inv}")
+                send(f"FS {c.pin} {self._fs_level(c)}")
+                if start:
+                    send(f"PWM {c.pin} {255 - start if inv else start}")
+            else:
+                send(f"MODE {c.pin} OUT {int(bool(start)) ^ inv}")
+                send(f"FS {c.pin} {self._fs_level(c)}")
+        elif c.kind == "input":
+            send(f"MODE {c.pin} {'INPU' if c.pullup else 'IN'}")
+        elif c.kind == "analog":
+            send(f"MODE {c.pin} AIN")
+
+    def _configure_all(self):
+        if not self.link.is_ready:
+            return
+        self.link.send("RESET")
+        self.link.send(f"TIMEOUT {self.cfg.timeout_ms}")
+        for c in self.profile.controls:
+            self._configure_control(c)
+        self.link.send("GET")
+
+    # ============================================================= actions
+    def _on_action(self, c: Control, kind: str, value: int):
+        if not self.link.is_ready:
+            return
+        inv = int(c.inverted)
+        if kind == "set":
+            if value and c.group:
+                for o in self.profile.controls:
+                    if o is not c and o.group == c.group and o.kind in OUTPUT_KINDS and self.board.values.get(o.id):
+                        if o.kind == "pwm":
+                            self.link.send(f"PWM {o.pin} {255 if o.inverted else 0}")
+                        else:
+                            self.link.send(f"SET {o.pin} {int(o.inverted)}")
+            self.link.send(f"SET {c.pin} {int(bool(value)) ^ inv}")
+        elif kind == "pulse":
+            if c.group:
+                for o in self.profile.controls:
+                    if o is not c and o.group == c.group and o.kind in ("toggle", "momentary") and self.board.values.get(o.id):
+                        self.link.send(f"SET {o.pin} {int(o.inverted)}")
+            self.link.send(f"PULSE {c.pin} {c.pulse_ms} {1 ^ inv}")
+        elif kind == "pwm":
+            self.link.send(f"PWM {c.pin} {255 - value if inv else value}")
+
+    def _controls_on(self, pin: int, kinds) -> list[Control]:
+        return [c for c in self.profile.controls if c.pin == pin and c.kind in kinds]
+
+    def _remember(self, c: Control, v: int):
+        if c.kind in ("toggle", "pwm") and c.state != v:
+            c.state = v
+            self._schedule_save()
+
+    def _on_output(self, pin: int, v: int):
+        for c in self._controls_on(pin, OUTPUT_KINDS):
+            if c.kind == "pwm":
+                logical = (0 if v else 255) if c.inverted else (255 if v else 0)
+            else:
+                logical = v ^ int(c.inverted)
+            self.board.set_value(c.id, logical)
+            self._remember(c, logical)
+
+    def _on_pwm(self, pin: int, v: int):
+        for c in self._controls_on(pin, OUTPUT_KINDS):
+            if c.kind == "pwm":
+                logical = 255 - v if c.inverted else v
+            else:
+                logical = int(v > 0) ^ int(c.inverted)
+            self.board.set_value(c.id, logical)
+            self._remember(c, logical)
+
+    def _on_input(self, pin: int, v: int):
+        for c in self._controls_on(pin, {"input"}):
+            self.board.set_value(c.id, v ^ int(c.inverted))
+
+    def _on_analog(self, pin: int, v: int):
+        for c in self._controls_on(pin, {"analog"}):
+            self.board.set_value(c.id, v)
+
+    # ============================================================= editing
+    def _apply_edit(self, target: Control, src: Control):
+        for f in fields(Control):
+            if f.name not in ("id", "row", "col", "state"):
+                setattr(target, f.name, getattr(src, f.name))
+
+    def _edit_control(self, c: Control):
+        old_pin = c.pin
+        dlg = ControlDialog(c, self.profile, self)
+        if dlg.exec() != ControlDialog.DialogCode.Accepted:
+            return
+        if dlg.deleted:
+            self.profile.controls.remove(c)
+            self.board.values.pop(c.id, None)
+            if self.link.is_ready:
+                self.link.send(f"MODE {old_pin} NONE")
+        else:
+            kind_changed = dlg.c.kind != c.kind
+            self._apply_edit(c, dlg.c)
+            if kind_changed:
+                c.state = 0
+                self.board.values.pop(c.id, None)
+            if self.link.is_ready:
+                if old_pin != c.pin:
+                    self.link.send(f"MODE {old_pin} NONE")
+                self._configure_control(c)
+        self._schedule_save()
+        self.board.rebuild()
+
+    def _add_control(self, row: int, col: int):
+        used = {c.pin for c in self.profile.controls}
+        pin = next((p for p in range(22, 54) if p not in used),
+                   next((p for p in DIGITAL_PINS if p not in used), 2))
+        c = Control(new_id(), "Neues Element", "toggle", pin, row, col)
+        dlg = ControlDialog(c, self.profile, self, is_new=True)
+        if dlg.exec() != ControlDialog.DialogCode.Accepted:
+            return
+        new = dlg.c
+        self.profile.controls.append(new)
+        if not self.board.fits(new):
+            new.w, new.h = 1, 1
+        if self.link.is_ready:
+            self._configure_control(new)
+        self._schedule_save()
+        self.board.rebuild()
+
+    def _settings(self):
+        dlg = SettingsDialog(self.cfg, self.profile, self)
+        if dlg.exec() != SettingsDialog.DialogCode.Accepted:
+            return
+        self.cfg.timeout_ms = dlg.timeout.value()
+        self.cfg.autoconnect = dlg.autoconnect.isChecked()
+        self.cfg.tile_height = dlg.tile_h.value()
+        self.profile.columns = dlg.columns.value()
+        self.board.tile_h = self.cfg.tile_height
+        self.board.rebuild()
+        if self.link.is_ready:
+            self.link.send(f"TIMEOUT {self.cfg.timeout_ms}")
+        self._schedule_save()
+
+    # ============================================================ profiles
+    def _refresh_profiles(self):
+        self.profile_combo.clear()
+        for p in self.cfg.profiles:
+            self.profile_combo.addItem(p.name)
+        self.profile_combo.setCurrentText(self.cfg.active)
+
+    def _switch_profile(self, name: str):
+        if name == self.cfg.active and self.board.profile is self.profile:
+            return
+        self._release_held()
+        self.cfg.active = name
+        self.board.set_profile(self.profile)
+        self._refresh_profiles()
+        self._configure_all()
+        self._schedule_save()
+
+    def _ask_name(self, title: str, default: str) -> str | None:
+        name, ok = QInputDialog.getText(self, title, "Name:", text=default)
+        name = name.strip()
+        return name if ok and name else None
+
+    def _profile_new(self):
+        name = self._ask_name("Neues Profil", self.cfg.unique_name("Profil"))
+        if name:
+            self.cfg.profiles.append(Profile(self.cfg.unique_name(name)))
+            self._switch_profile(self.cfg.profiles[-1].name)
+
+    def _profile_duplicate(self):
+        name = self._ask_name("Profil duplizieren", self.cfg.unique_name(self.profile.name + " Kopie"))
+        if name:
+            p = copy.deepcopy(self.profile)
+            p.name = self.cfg.unique_name(name)
+            self.cfg.profiles.append(p)
+            self._switch_profile(p.name)
+
+    def _profile_rename(self):
+        name = self._ask_name("Profil umbenennen", self.profile.name)
+        if name and name != self.profile.name:
+            name = self.cfg.unique_name(name)
+            self.profile.name = name
+            self.cfg.active = name
+            self._refresh_profiles()
+            self._schedule_save()
+
+    def _profile_delete(self):
+        if len(self.cfg.profiles) < 2:
+            QMessageBox.information(self, "Profil löschen", "Das letzte Profil kann nicht gelöscht werden.")
+            return
+        if QMessageBox.question(self, "Profil löschen",
+                                f"Profil „{self.profile.name}“ wirklich löschen?") != QMessageBox.StandardButton.Yes:
+            return
+        self.cfg.profiles.remove(self.profile)
+        self._switch_profile(self.cfg.profiles[0].name)
+
+    def _profile_export(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Profil exportieren", f"{self.profile.name}.json", "JSON (*.json)")
+        if path:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(self.profile.to_dict(), f, ensure_ascii=False, indent=2)
+            self.statusBar().showMessage(f"Exportiert: {path}", 4000)
+
+    def _profile_import(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Profil importieren", "", "JSON (*.json)")
+        if not path:
+            return
+        try:
+            with open(path, encoding="utf-8") as f:
+                p = Profile.from_dict(json.load(f))
+        except Exception as e:
+            QMessageBox.warning(self, "Import fehlgeschlagen", str(e))
+            return
+        p.name = self.cfg.unique_name(p.name)
+        for c in p.controls:
+            c.id = new_id()
+        self.cfg.profiles.append(p)
+        self._switch_profile(p.name)
+
+    # ============================================================= hotkeys
+    def _release_held(self):
+        for c in list(self._held.values()):
+            t = self.board.tiles.get(c.id)
+            if t:
+                t.hotkey_release()
+        self._held.clear()
+        self.board.release_all()
+
+    def eventFilter(self, obj, ev):
+        t = ev.type()
+        if t in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and isinstance(obj, QWindow) \
+                and obj is self.windowHandle() and not self.board.edit and QApplication.activeModalWidget() is None:
+            fw = QApplication.focusWidget()
+            if isinstance(fw, (QLineEdit, QAbstractSpinBox, QKeySequenceEdit)) or \
+                    (isinstance(fw, QPlainTextEdit) and not fw.isReadOnly()):
+                return False
+            key = ev.key()
+            if t == QEvent.Type.KeyPress:
+                if ev.isAutoRepeat():
+                    return key in self._held
+                seq = QKeySequence(ev.keyCombination()).toString()
+                c = next((c for c in self.profile.controls if c.hotkey and c.hotkey == seq), None)
+                if c and c.id in self.board.tiles:
+                    self._held[key] = c
+                    self.board.tiles[c.id].hotkey_press()
+                    return True
+            else:
+                if ev.isAutoRepeat():
+                    return key in self._held
+                c = self._held.pop(key, None)
+                if c:
+                    tile = self.board.tiles.get(c.id)
+                    if tile:
+                        tile.hotkey_release()
+                    return True
+        return super().eventFilter(obj, ev)
+
+    def changeEvent(self, ev):
+        if ev.type() == QEvent.Type.ActivationChange and not self.isActiveWindow():
+            self._release_held()  # Taster nie "hängen" lassen
+        super().changeEvent(ev)
+
+    def closeEvent(self, ev):
+        self.cfg.geometry = bytes(self.saveGeometry().toBase64().data()).decode()
+        self.link.close("", safe=True)
+        self._save_now()
+        super().closeEvent(ev)

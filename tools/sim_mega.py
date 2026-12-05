@@ -1,0 +1,99 @@
+"""Simulierter Arduino Mega (nur Linux/macOS) zum Testen der App ohne Hardware.
+
+    python tools/sim_mega.py
+Gibt einen Port wie /dev/pts/5 aus. In der App: Port-Feld ist leer -> den Pfad in
+config.json bei "port" eintragen, oder die App mit  MEGAIO_PORT=/dev/pts/5  starten.
+Eingang D30 wechselt alle 3 s, Analog A0 läuft als Sinus.
+"""
+import math
+import os
+import pty
+import select
+import time
+import tty
+
+master, slave = pty.openpty()
+tty.setraw(slave)
+print("Simulierter Mega auf:", os.ttyname(slave), flush=True)
+
+mode, val, fs, pulse = {}, {}, {}, {}
+timeout_ms, last_rx, fs_active = 0, time.time(), False
+
+
+def out(s):
+    os.write(master, (s + "\n").encode())
+
+
+def handle(line):
+    global timeout_ms
+    a = line.split()
+    cmd, p = a[0], int(a[1]) if len(a) > 1 and a[1].lstrip("-").isdigit() else -1
+    if cmd == "PING":
+        out("PONG")
+    elif cmd == "HELLO":
+        out("READY MEGAIO 1")
+    elif cmd == "RESET":
+        mode.clear(); val.clear(); fs.clear(); pulse.clear()
+    elif cmd == "TIMEOUT":
+        timeout_ms = int(a[1])
+    elif cmd == "SAFE":
+        failsafe()
+    elif cmd == "GET":
+        for q, m in mode.items():
+            out(f"{'S' if m == 'OUT' else 'IN' if m.startswith('IN') else 'A'} {q} {val.get(q, 0)}")
+        out("END")
+    elif cmd == "MODE":
+        if a[2] == "NONE":
+            mode.pop(p, None)
+        else:
+            mode[p] = a[2]
+            val[p] = int(a[3]) if len(a) > 3 else 0
+            out(f"{'S' if a[2] == 'OUT' else 'IN' if a[2].startswith('IN') else 'A'} {p} {val[p]}")
+    elif cmd == "FS":
+        fs[p] = int(a[2])
+    elif cmd == "SET":
+        val[p] = int(a[2]); pulse.pop(p, None); out(f"S {p} {val[p]}")
+    elif cmd == "PWM":
+        val[p] = int(a[2]); out(f"P {p} {val[p]}")
+    elif cmd == "PULSE":
+        val[p] = int(a[3]); out(f"S {p} {val[p]}")
+        pulse[p] = (time.time() + int(a[2]) / 1000, 1 - val[p])
+    else:
+        out("ERR unbekannt")
+
+
+def failsafe():
+    for q, lvl in fs.items():
+        if mode.get(q) == "OUT" and lvl >= 0:
+            val[q] = lvl; out(f"S {q} {lvl}")
+    out("FAILSAFE")
+
+
+out("READY MEGAIO 1")
+buf, t_in, t_a = b"", time.time(), time.time()
+while True:
+    r, _, _ = select.select([master], [], [], 0.02)
+    if r:
+        buf += os.read(master, 1024)
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            if line.strip():
+                last_rx, fs_active = time.time(), False
+                handle(line.decode().strip())
+    now = time.time()
+    for q, (end, rest) in list(pulse.items()):
+        if now >= end:
+            val[q] = rest; out(f"S {q} {rest}"); del pulse[q]
+    if now - t_in > 3:
+        t_in = now
+        for q, m in mode.items():
+            if m.startswith("IN"):
+                val[q] = 1 - val.get(q, 0); out(f"IN {q} {val[q]}")
+    if now - t_a > 0.2:
+        t_a = now
+        for q, m in mode.items():
+            if m == "AIN":
+                val[q] = int(511 + 511 * math.sin(now)); out(f"A {q} {val[q]}")
+    if timeout_ms and not fs_active and (now - last_rx) * 1000 > timeout_ms:
+        fs_active = True
+        failsafe()
