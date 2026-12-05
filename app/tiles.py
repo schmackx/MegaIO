@@ -1,19 +1,19 @@
 from PySide6.QtCore import QMimeData, QPoint, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (QColor, QDrag, QFont, QFontMetrics, QLinearGradient, QPainter,
-                           QPainterPath, QPen)
+from PySide6.QtGui import QColor, QDrag, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (QApplication, QGridLayout, QHBoxLayout, QSlider, QVBoxLayout,
                                QWidget)
 
-from .config import KINDS, Control, Profile, pin_label
-from .theme import accent_text, current, qcolor
+from . import boards
+from .config import KINDS, OUTPUT_KINDS, Control, Profile
+from .icons import paint_symbol, pixmap
+from .theme import accent_text, color, current, on_color, qcolor
 
 MIME = "application/x-megaio-control"
-EDIT = QColor("#5b8cff")
+RADIUS = 3
 
 
 class Tile(QWidget):
     interactive = True
-    full_fill = True
 
     def __init__(self, control: Control, board: "Board"):
         super().__init__()
@@ -60,9 +60,11 @@ class Tile(QWidget):
         return self.c.off_text or "AUS"
 
     def subtitle(self) -> str:
-        s = f"{KINDS.get(self.c.kind, self.c.kind)} · {pin_label(self.c.pin)}"
+        direction = "Ausgang" if self.c.kind in OUTPUT_KINDS else "Eingang"
+        pin = boards.get(self.board.profile.board).pin_label(self.c.pin)
+        s = f"{direction} {pin} · {KINDS.get(self.c.kind, self.c.kind).replace('Eingang ', '')}"
         if self.c.hotkey:
-            s += f" · ⌨ {self.c.hotkey}"
+            s += f" · Taste {self.c.hotkey}"
         return s
 
     # -------------------------------------------------------------- paint
@@ -72,94 +74,84 @@ class Tile(QWidget):
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         col = QColor(self.c.color)
         active = self.is_active()
+        is_input = self.c.kind not in OUTPUT_KINDS
         if not self.live and not self.edit:
-            p.setOpacity(0.8 if current() == "light" else 0.55)
+            p.setOpacity(0.85 if current() == "light" else 0.65)
 
-        path = QPainterPath()
-        path.addRoundedRect(r, 18, 18)
-        filled = active and self.full_fill
-        if filled:
-            g = QLinearGradient(r.topLeft(), r.bottomRight())
-            g.setColorAt(0, col.lighter(118))
-            g.setColorAt(1, col.darker(135))
-            p.fillPath(path, g)
-        else:
-            hover = self._hover and ((self.live and self.interactive) or self.edit)
-            bg = qcolor("tile_hover" if hover else "tile_bg")
-            p.fillPath(path, bg)
-            self.paint_tint(p, path, col)
-            strip = QPainterPath()
-            strip.addRoundedRect(QRectF(r.left() + 12, r.top() + 17, 4, 22), 2, 2)
-            p.fillPath(strip, col)
+        hover = self._hover and ((self.live and self.interactive) or self.edit)
+        bg = qcolor("tile_hover" if hover else "input_tile" if is_input else "tile_bg")
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(bg)
+        p.drawRoundedRect(r, RADIUS, RADIUS)
         if self._pressed:
-            p.fillPath(path, QColor(0, 0, 0, 55))
+            p.setBrush(QColor(0, 0, 0, 45))
+            p.drawRoundedRect(r, RADIUS, RADIUS)
+        # Farbstreifen zur Wiedererkennung: Ausgänge links, Eingänge rechts
+        p.fillRect(QRectF(r.right() - 5 if is_input else r.left(), r.top(), 5, r.height()), col)
 
         if self.edit:
-            pen = QPen(EDIT, 2, Qt.PenStyle.DashLine)
-        elif active:
-            pen = QPen(accent_text(col), 1.5)
+            p.setPen(QPen(qcolor("accent"), 1.5, Qt.PenStyle.DashLine))
+        elif active and not is_input:
+            p.setPen(QPen(col, 2))
         else:
-            pen = QPen(qcolor("tile_border"), 1)
-        p.setPen(pen)
-        p.drawPath(path)
+            p.setPen(QPen(qcolor("tile_border"), 1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(r, RADIUS, RADIUS)
 
-        fg = QColor("#ffffff") if filled else qcolor("text")
-        muted = QColor(255, 255, 255, 200) if filled else qcolor("muted")
-        left = r.left() + (18 if filled else 26)
-        width = r.width() - (left - r.left()) - 16
+        left = r.left() + 17
+        right = r.right() - 17
+        text_left = left
+        if self.c.icon:
+            box = QRectF(left, r.top() + 14, 40, 40)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(col if active else qcolor("pill_bg"))
+            p.drawRoundedRect(box, RADIUS, RADIUS)
+            paint_symbol(p, box.adjusted(7, 7, -7, -7), self.c.icon,
+                         (on_color(col) if active else qcolor("text")).name())
+            text_left = box.right() + 11
+        width = right - text_left - (22 if self.edit else 0)
 
         f = QFont(self.font())
-        f.setPointSizeF(12.5)
-        f.setBold(True)
+        f.setPointSizeF(11.5)
+        f.setWeight(QFont.Weight.DemiBold)
         p.setFont(f)
-        p.setPen(fg)
-        title = (self.c.icon + "  " if self.c.icon else "") + self.c.name
-        title = QFontMetrics(f).elidedText(title, Qt.TextElideMode.ElideRight, int(width - (22 if self.edit else 0)))
-        p.drawText(QRectF(left, r.top() + 14, width, 28), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
+        p.setPen(qcolor("text"))
+        title = QFontMetrics(f).elidedText(self.c.name, Qt.TextElideMode.ElideRight, int(width - self.title_reserve()))
+        p.drawText(QRectF(text_left, r.top() + 14, width, 22), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
 
         f2 = QFont(self.font())
-        f2.setPointSizeF(8.8)
+        f2.setPointSizeF(8.5)
         p.setFont(f2)
-        p.setPen(muted)
-        sub = QFontMetrics(f2).elidedText(self.subtitle(), Qt.TextElideMode.ElideRight, int(width))
-        p.drawText(QRectF(left, r.top() + 40, width, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, sub)
+        p.setPen(qcolor("muted"))
+        sub = QFontMetrics(f2).elidedText(self.subtitle(), Qt.TextElideMode.ElideRight, int(right - text_left))
+        p.drawText(QRectF(text_left, r.top() + 36, right - text_left, 18),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, sub)
 
         if self.edit:
-            p.setPen(QColor("#ffffff") if filled else EDIT)
-            p.setFont(f)
-            p.drawText(QRectF(r.right() - 34, r.top() + 12, 24, 28), Qt.AlignmentFlag.AlignCenter, "✎")
+            p.drawPixmap(int(r.right() - 32), int(r.top() + 14), pixmap("stift", color("accent"), 18))
 
-        self.paint_body(p, r, filled, fg, muted)
+        self.paint_body(p, QRectF(left, r.top(), right - left, r.height()), col, active)
         p.end()
 
-    def paint_tint(self, p: QPainter, path: QPainterPath, col: QColor):
-        pass
+    def title_reserve(self) -> int:
+        return 0
 
-    def paint_pill(self, p: QPainter, r: QRectF, filled: bool, text: str, col: QColor | None = None):
+    def paint_state(self, p: QPainter, r: QRectF, text: str, col: QColor, active: bool):
+        """Zustandsfeld am unteren Rand: gefüllt = an, umrandet = aus."""
+        field = QRectF(r.left(), r.bottom() - 40, r.width(), 28)
+        p.setPen(Qt.PenStyle.NoPen if active else QPen(qcolor("tile_border"), 1))
+        p.setBrush(col if active else Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(field, 2, 2)
+        fg = on_color(col) if active else qcolor("muted")
         f = QFont(self.font())
-        f.setPointSizeF(8.5)
-        f.setBold(True)
-        f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.6)
+        f.setPointSizeF(9)
+        f.setWeight(QFont.Weight.Bold)
         p.setFont(f)
-        w = QFontMetrics(f).horizontalAdvance(text) + 22
-        pill = QRectF(r.left() + 18, r.bottom() - 40, w, 24)
-        path = QPainterPath()
-        path.addRoundedRect(pill, 12, 12)
-        if filled:
-            p.fillPath(path, QColor(255, 255, 255, 50))
-            p.setPen(QColor("#ffffff"))
-        elif col is not None:
-            c2 = QColor(col)
-            c2.setAlpha(45)
-            p.fillPath(path, c2)
-            p.setPen(accent_text(col))
-        else:
-            p.fillPath(path, qcolor("pill_bg"))
-            p.setPen(qcolor("muted"))
-        p.drawText(pill, Qt.AlignmentFlag.AlignCenter, text)
+        p.setPen(fg)
+        p.drawText(field, Qt.AlignmentFlag.AlignCenter, text)
 
-    def paint_body(self, p, r, filled, fg, muted):
-        self.paint_pill(p, r, filled, self.state_text())
+    def paint_body(self, p, r, col, active):
+        self.paint_state(p, r, self.state_text(), col, active)
 
     # -------------------------------------------------------------- input
     def enterEvent(self, e):
@@ -273,42 +265,29 @@ class PulseTile(Tile):
 
 class InputTile(Tile):
     interactive = False
-    full_fill = False
-
-    def paint_tint(self, p, path, col):
-        if self.is_active():
-            c2 = QColor(col)
-            c2.setAlpha(28)
-            p.fillPath(path, c2)
 
     def state_text(self):
         if self.is_active():
             return self.c.on_text or "HIGH"
         return self.c.off_text or "LOW"
 
-    def paint_body(self, p, r, filled, fg, muted):
-        col = QColor(self.c.color)
-        active = self.is_active()
-        self.paint_pill(p, r, False, self.state_text(), col if active else None)
-        cx, cy, rad = r.right() - 34, r.bottom() - 28, 11
-        if active:
-            glow = QColor(col)
-            for i, a in enumerate((30, 50, 80)):
-                glow.setAlpha(a)
-                p.setBrush(glow)
-                p.setPen(Qt.PenStyle.NoPen)
-                rr = rad + 9 - i * 3
-                p.drawEllipse(QRectF(cx - rr, cy - rr, rr * 2, rr * 2))
-            p.setBrush(col.lighter(120))
-        else:
-            p.setBrush(qcolor("track"))
-        p.setPen(Qt.PenStyle.NoPen)
-        p.drawEllipse(QRectF(cx - rad, cy - rad, rad * 2, rad * 2))
+    def paint_body(self, p, r, col, active):
+        # Meldeleuchte mit Klartext, bewusst anders als das Schaltfeld der Ausgänge
+        lamp = QRectF(r.left(), r.bottom() - 35, 18, 18)
+        p.setPen(QPen(qcolor("border_hover"), 1))
+        p.setBrush(col.lighter(125) if active else qcolor("track"))
+        p.drawEllipse(lamp)
+        f = QFont(self.font())
+        f.setPointSizeF(10.5)
+        f.setWeight(QFont.Weight.Bold)
+        p.setFont(f)
+        p.setPen(accent_text(col) if active else qcolor("muted"))
+        p.drawText(QRectF(lamp.right() + 10, lamp.top() - 3, r.width() - 30, 24),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.state_text())
 
 
 class AnalogTile(Tile):
     interactive = False
-    full_fill = False
 
     def is_active(self):
         return False
@@ -316,40 +295,35 @@ class AnalogTile(Tile):
     def scaled(self) -> float:
         return self.c.scale_min + (self.c.scale_max - self.c.scale_min) * self.value / 1023.0
 
-    def paint_body(self, p, r, filled, fg, muted):
-        col = QColor(self.c.color)
+    def paint_body(self, p, r, col, active):
         span = abs(self.c.scale_max - self.c.scale_min)
         dec = 2 if span < 10 else 1 if span < 100 else 0
         val = f"{self.scaled():.{dec}f}"
         f = QFont(self.font())
-        f.setPointSizeF(20)
-        f.setBold(True)
+        f.setPointSizeF(18)
+        f.setWeight(QFont.Weight.DemiBold)
         p.setFont(f)
         p.setPen(qcolor("text"))
         fm = QFontMetrics(f)
-        box = QRectF(r.left() + 18, r.bottom() - 64, r.width() - 36, 36)
+        box = QRectF(r.left(), r.bottom() - 60, r.width(), 34)
         p.drawText(box, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, val)
         f2 = QFont(self.font())
-        f2.setPointSizeF(10)
+        f2.setPointSizeF(9.5)
         p.setFont(f2)
         p.setPen(qcolor("muted"))
         ux = box.left() + fm.horizontalAdvance(val) + 6
-        p.drawText(QRectF(ux, box.top() + 4, 80, 32), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                   f"{self.c.unit}   ({self.value})")
-        bar = QRectF(r.left() + 18, r.bottom() - 22, r.width() - 36, 6)
-        bp = QPainterPath()
-        bp.addRoundedRect(bar, 3, 3)
-        p.fillPath(bp, qcolor("track"))
+        p.drawText(QRectF(ux, box.top() + 3, 90, 30), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   self.c.unit)
+        p.drawText(box.adjusted(0, 3, 0, 3), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                   f"roh {self.value}")
+        bar = QRectF(r.left(), r.bottom() - 21, r.width(), 8)
+        p.fillRect(bar, qcolor("track"))
         frac = max(0.0, min(1.0, self.value / 1023.0))
         if frac > 0:
-            fp = QPainterPath()
-            fp.addRoundedRect(QRectF(bar.left(), bar.top(), max(6.0, bar.width() * frac), bar.height()), 3, 3)
-            p.fillPath(fp, col)
+            p.fillRect(QRectF(bar.left(), bar.top(), bar.width() * frac, bar.height()), col)
 
 
 class PwmTile(Tile):
-    full_fill = False
-
     def __init__(self, control, board):
         super().__init__(control, board)
         self._last_on = self.value or 255
@@ -361,24 +335,18 @@ class PwmTile(Tile):
         col = QColor(self.c.color).name()
         self.slider.setStyleSheet(
             "QSlider { background: transparent; min-height: 28px; }"
-            f"QSlider::sub-page:horizontal {{ background: {col}; border-radius: 4px; }}")
+            f"QSlider::sub-page:horizontal {{ background: {col}; border-radius: 1px; }}")
         self.slider.valueChanged.connect(self._slider_moved)
         self.slider.setEnabled(self.live)
         self.slider.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, self.edit)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(20, 0, 20, 12)
+        lay.setContentsMargins(18, 0, 18, 12)
         lay.addStretch(1)
         lay.addWidget(self.slider)
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(40)
         self._timer.timeout.connect(self._send)
-
-    def paint_tint(self, p, path, col):
-        if self.value:
-            c2 = QColor(col)
-            c2.setAlpha(int(15 + 70 * self.value / 255))
-            p.fillPath(path, c2)
 
     def set_value(self, v):
         super().set_value(v)
@@ -406,16 +374,19 @@ class PwmTile(Tile):
     def on_press(self):
         self.board.action.emit(self.c, "pwm", 0 if self.value else (self._last_on or 255))
 
-    def paint_body(self, p, r, filled, fg, muted):
+    def title_reserve(self) -> int:
+        return 52
+
+    def paint_body(self, p, r, col, active):
         f = QFont(self.font())
-        f.setPointSizeF(15)
-        f.setBold(True)
+        f.setPointSizeF(12)
+        f.setWeight(QFont.Weight.Bold)
         p.setFont(f)
-        p.setPen(accent_text(QColor(self.c.color)) if self.value else qcolor("muted"))
+        p.setPen(accent_text(col) if self.value else qcolor("muted"))
         pct = round(self.value * 100 / 255)
         txt = f"{pct} %" if self.value else (self.c.off_text or "AUS")
-        right = r.right() - (48 if self.edit else 18)
-        p.drawText(QRectF(right - 112, r.top() + 14, 112, 28),
+        right = r.right() - (24 if self.edit else 0)
+        p.drawText(QRectF(right - 80, r.top() + 14, 80, 22),
                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, txt)
 
 
@@ -438,16 +409,16 @@ class DropCell(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect()).adjusted(2, 2, -2, -2)
-        path = QPainterPath()
-        path.addRoundedRect(r, 18, 18)
         if self._hover:
-            p.fillPath(path, QColor(91, 140, 255, 25))
-        p.setPen(QPen(EDIT if self._hover else qcolor("track"), 1.5, Qt.PenStyle.DashLine))
-        p.drawPath(path)
+            tint = qcolor("accent")
+            tint.setAlpha(30)
+            p.setBrush(tint)
+        p.setPen(QPen(qcolor("accent" if self._hover else "track"), 1.5, Qt.PenStyle.DashLine))
+        p.drawRoundedRect(r, RADIUS, RADIUS)
         f = QFont(self.font())
         f.setPointSizeF(20)
         p.setFont(f)
-        p.setPen(EDIT if self._hover else qcolor("plus"))
+        p.setPen(qcolor("accent" if self._hover else "plus"))
         p.drawText(r, Qt.AlignmentFlag.AlignCenter, "+")
 
     def enterEvent(self, e):
@@ -499,7 +470,7 @@ class Board(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(20, 18, 20, 20)
         self.grid = QGridLayout()
-        self.grid.setSpacing(14)
+        self.grid.setSpacing(10)
         outer.addLayout(self.grid)
         outer.addStretch(1)
         self._rows_used = 0
@@ -552,7 +523,7 @@ class Board(QWidget):
         for c in self.profile.controls:
             cls = TILE_CLASSES.get(c.kind, ToggleTile)
             t = cls(c, self)
-            t.setMinimumHeight(self.tile_h * c.h + self.grid.spacing() * (c.h - 1))
+            t.setMinimumHeight(max(100, self.tile_h) * c.h + self.grid.spacing() * (c.h - 1))
             self.tiles[c.id] = t
             self.grid.addWidget(t, c.row, c.col, c.h, c.w)
             occ |= self.cells(c)

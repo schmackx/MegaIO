@@ -1,0 +1,9 @@
+avrdude
+=======
+MegaIO liefert das unveraenderte Programm "avrdude" mit, um die Firmware auf den Arduino zu laden.
+avrdude ist freie Software unter der GNU General Public License (Version 2 oder neuer).
+MegaIO ruft es nur als eigenstaendiges Programm auf.
+
+Quellcode und Lizenz: https://github.com/avrdudes/avrdude
+Die hier verwendete Version stammt aus dem Arduino-Paket: https://github.com/arduino/avrdude-build-script
+Lizenztext: https://www.gnu.org/licenses/old-licenses/gpl-2.0.html

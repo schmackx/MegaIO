@@ -10,12 +10,14 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QFileD
                                QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
                                QScrollArea, QToolButton, QVBoxLayout, QWidget)
 
-from . import __version__
+from . import __version__, boards
 from .auth import LoginDialog, NewPasswordDialog, has_password
-from .config import (DIGITAL_PINS, OUTPUT_KINDS, AppConfig, Control, Profile, new_id)
+from .config import OUTPUT_KINDS, AppConfig, Control, Profile, new_id
 from .editor import ControlDialog, SettingsDialog
-from .serial_link import SerialLink
-from .theme import apply_theme, current as current_theme, make_icon
+from .flash import FlashDialog
+from .icons import export_images, icon, import_images
+from .serial_link import FIRMWARE_VERSION, SerialLink
+from .theme import apply_theme, color, current as current_theme, make_icon
 from .tiles import Board
 
 
@@ -28,6 +30,8 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(make_icon())
         self.resize(1120, 740)
         self.link = SerialLink(self)
+        self._fw_board: boards.BoardType | None = None  # was der verbundene Arduino meldet
+        self._flashing = False
         self._held: dict[int, Control] = {}
         self._ports: list[tuple[str, str]] = []
 
@@ -42,8 +46,8 @@ class MainWindow(QMainWindow):
         v.setSpacing(0)
         v.addWidget(self._build_topbar())
 
-        self.hint = QLabel("✎   Bearbeitungsmodus  ·  Kachel antippen = bearbeiten  ·  ziehen = verschieben/tauschen"
-                           "  ·  „+“ = neues Element")
+        self.hint = QLabel("Bearbeitungsmodus  ·  Kachel antippen = bearbeiten  ·  ziehen = verschieben/tauschen"
+                           "  ·  „+“ = neues Element  ·  fertig? Oben auf „Speichern“")
         self.hint.setObjectName("Hint")
         hint_wrap = QWidget()
         hw = QHBoxLayout(hint_wrap)
@@ -94,7 +98,7 @@ class MainWindow(QMainWindow):
         self._refresh_profiles()
         self._set_pill("off", "Getrennt")
         self._update_role()
-        self._update_theme_button()
+        self._update_icons()
         self._refresh_ports()
 
         self.port_timer = QTimer(self)
@@ -119,14 +123,12 @@ class MainWindow(QMainWindow):
         h.setContentsMargins(16, 12, 16, 12)
         h.setSpacing(8)
 
-        logo = QLabel("Mega<span style='color:#5b8cff'>IO</span>")
+        logo = QLabel("MegaIO")
         logo.setObjectName("Logo")
-        logo.setTextFormat(Qt.TextFormat.RichText)
         self.port_combo = QComboBox()
         self.port_combo.setMinimumWidth(190)
-        self.port_combo.setToolTip("USB-Port des Arduino Mega")
-        refresh = QToolButton()
-        refresh.setText("⟳")
+        self.port_combo.setToolTip("USB-Port des Arduino")
+        refresh = self.refresh_btn = QToolButton()
         refresh.setToolTip("Ports neu suchen")
         refresh.clicked.connect(self._refresh_ports)
         self.connect_btn = QPushButton("Verbinden")
@@ -149,8 +151,7 @@ class MainWindow(QMainWindow):
         self.profile_combo = QComboBox()
         self.profile_combo.setMinimumWidth(130)
         self.profile_combo.activated.connect(lambda _: self._choose_profile(self.profile_combo.currentText()))
-        pbtn = QToolButton()
-        pbtn.setText("⋯")
+        pbtn = self.profile_btn = QToolButton()
         pbtn.setToolTip("Profile verwalten")
         menu = QMenu(pbtn)
         menu.addAction("Neues Profil …", self._profile_new)
@@ -164,13 +165,14 @@ class MainWindow(QMainWindow):
         pbtn.clicked.connect(lambda: self._require_admin() and
                              menu.popup(pbtn.mapToGlobal(pbtn.rect().bottomLeft())))
 
-        self.edit_btn = QPushButton("✎  Bearbeiten")
+        self.edit_btn = QPushButton("Bearbeiten")
+        self.edit_btn.setMinimumWidth(118)
         self.edit_btn.setCheckable(True)
         self.edit_btn.toggled.connect(self._toggle_edit)
         self.log_btn = QPushButton("Log")
         self.log_btn.setCheckable(True)
         self.log_btn.toggled.connect(lambda b: self.log.setVisible(b))
-        settings = QPushButton("⚙")
+        settings = self.settings_btn = QPushButton()
         settings.setToolTip("Einstellungen")
         settings.clicked.connect(self._settings)
         self.theme_btn = QPushButton()
@@ -187,8 +189,30 @@ class MainWindow(QMainWindow):
             h.addWidget(w)
         return bar
 
+    def _update_icons(self):
+        """Symbole der Topbar passend zum Design neu zeichnen."""
+        text = color("text")
+        self.refresh_btn.setIcon(icon("neu_laden", text))
+        self.profile_btn.setIcon(icon("mehr", text))
+        self.settings_btn.setIcon(icon("zahnrad", text))
+        self.log_btn.setIcon(icon("protokoll", text))
+        dark = current_theme() == "dark"
+        self.theme_btn.setIcon(icon("sonne" if dark else "mond", text))
+        self.theme_btn.setToolTip("Helles Design" if dark else "Dunkles Design")
+        self._update_edit_button()
+        self._update_role()
+
+    def _update_edit_button(self):
+        on = self.edit_btn.isChecked()
+        self.edit_btn.setText("Speichern" if on else "Bearbeiten")
+        self.edit_btn.setIcon(icon("haken" if on else "stift", color("on_accent" if on else "text")))
+        self.edit_btn.setToolTip("Änderungen speichern und Bearbeiten beenden" if on else "Kacheln ändern")
+        self.edit_btn.setObjectName("Save" if on else "")
+        self.edit_btn.style().unpolish(self.edit_btn)
+        self.edit_btn.style().polish(self.edit_btn)
+
     def _set_pill(self, state: str, text: str):
-        self.pill.setText(f"●  {text}")
+        self.pill.setText(text)
         self.pill.setProperty("state", state)
         self.pill.style().unpolish(self.pill)
         self.pill.style().polish(self.pill)
@@ -229,29 +253,32 @@ class MainWindow(QMainWindow):
             self._require_admin()
 
     def _update_role(self):
-        self.role_btn.setText("🔓  Admin" if self.is_admin else "🔒  Benutzer")
+        self.role_btn.setText("Admin" if self.is_admin else "Benutzer")
+        self.role_btn.setIcon(icon("admin" if self.is_admin else "benutzer", color("text")))
         self.role_btn.setToolTip("Klicken zum Abmelden" if self.is_admin else "Klicken, um dich als Admin anzumelden")
 
     # =============================================================== design
     def _toggle_theme(self):
         self.cfg.theme = "light" if current_theme() == "dark" else "dark"
         apply_theme(self.cfg.theme)
-        self._update_theme_button()
-        self.board.update()
+        self._update_icons()
+        self._release_held()
+        self.board.rebuild()
         self._schedule_save()
-
-    def _update_theme_button(self):
-        dark = current_theme() == "dark"
-        self.theme_btn.setText("☀" if dark else "🌙")
-        self.theme_btn.setToolTip("Helles Design" if dark else "Dunkles Design")
 
     def _toggle_edit(self, on: bool):
         if on and not self._require_admin():
             self.edit_btn.setChecked(False)
             return
         self._release_held()
+        was_editing = self.board.edit
         self.board.set_edit(on)
         self.hint_wrap.setVisible(on)
+        self._update_edit_button()
+        if was_editing and not on:
+            self.save_timer.stop()
+            if self._save_now():
+                self.statusBar().showMessage("Gespeichert", 4000)
 
     @property
     def profile(self) -> Profile:
@@ -260,11 +287,13 @@ class MainWindow(QMainWindow):
     def _schedule_save(self):
         self.save_timer.start()
 
-    def _save_now(self):
+    def _save_now(self) -> bool:
         try:
             self.cfg.save()
+            return True
         except OSError as e:
             self.statusBar().showMessage(f"Speichern fehlgeschlagen: {e}", 6000)
+            return False
 
     # =============================================================== ports
     def _refresh_ports(self):
@@ -280,7 +309,7 @@ class MainWindow(QMainWindow):
             self.port_combo.setCurrentIndex(idx)
 
     def _poll_ports(self):
-        if self.link.is_open:
+        if self.link.is_open or self._flashing:
             return
         old = {p[0] for p in self._ports}
         new = SerialLink.available_ports()
@@ -309,12 +338,18 @@ class MainWindow(QMainWindow):
             self._set_pill("off", "Getrennt")
             self.connect_btn.setText("Verbinden")
 
-    def _on_ready(self, ver: str):
+    def _on_ready(self, ver: str, fw_board: str):
+        self._fw_board = boards.by_fw_name(fw_board)
         self._set_pill("on", "Verbunden")
         self.connect_btn.setText("Trennen")
         self.board.set_live(True)
-        self._configure_all()
-        self.statusBar().showMessage(f"Arduino bereit (Firmware v{ver})", 5000)
+        if not self._configure_all():
+            return
+        if ver != FIRMWARE_VERSION:
+            self.statusBar().showMessage(
+                f"Der Arduino hat eine andere Firmware (v{ver}). Aktualisieren: Einstellungen → Firmware aufspielen.")
+        else:
+            self.statusBar().showMessage(f"Arduino bereit (Firmware v{ver})", 5000)
 
     def _on_closed(self, reason: str):
         self._release_held()
@@ -354,14 +389,25 @@ class MainWindow(QMainWindow):
         elif c.kind == "analog":
             send(f"MODE {c.pin} AIN")
 
-    def _configure_all(self):
+    def _configure_all(self) -> bool:
         if not self.link.is_ready:
-            return
+            return False
+        wanted = boards.get(self.profile.board)
+        found = self._fw_board
+        if found is None or found.key != wanted.key:
+            # Bei falschem Typ bedeuten die Pinnummern etwas anderes -> nichts schalten
+            name = found.name if found else "ein unbekanntes Board"
+            message = (f"Das Profil „{self.profile.name}“ ist für den {wanted.name}, verbunden ist aber {name}.\n\n"
+                       "Ändere in den Einstellungen den Arduino-Typ oder spiele die passende Firmware auf.")
+            self.link.close("Falscher Arduino-Typ", safe=True)
+            QTimer.singleShot(0, lambda: QMessageBox.warning(self, "Falscher Arduino-Typ", message))
+            return False
         self.link.send("RESET")
         self.link.send(f"TIMEOUT {self.cfg.timeout_ms}")
         for c in self.profile.controls:
             self._configure_control(c)
         self.link.send("GET")
+        return True
 
     # ============================================================= actions
     def _on_action(self, c: Control, kind: str, value: int):
@@ -455,8 +501,10 @@ class MainWindow(QMainWindow):
         if not self._require_admin():
             return
         used = {c.pin for c in self.profile.controls}
-        pin = next((p for p in range(22, 54) if p not in used),
-                   next((p for p in DIGITAL_PINS if p not in used), 2))
+        board = boards.get(self.profile.board)
+        preferred = [p for p in board.digital_pins if board.key != "mega" or 22 <= p < 54]
+        pin = next((p for p in preferred if p not in used),
+                   next((p for p in board.digital_pins if p not in used), 2))
         c = Control(new_id(), "Neues Element", "toggle", pin, row, col)
         dlg = ControlDialog(c, self.profile, self, is_new=True)
         if dlg.exec() != ControlDialog.DialogCode.Accepted:
@@ -484,10 +532,61 @@ class MainWindow(QMainWindow):
         self.cfg.tile_height = dlg.tile_h.value()
         self.profile.columns = dlg.columns.value()
         self.board.tile_h = self.cfg.tile_height
+        board_changed = self._change_board(dlg.board.currentData())
         self.board.rebuild()
         if self.link.is_ready:
-            self.link.send(f"TIMEOUT {self.cfg.timeout_ms}")
+            if board_changed:
+                self._configure_all()
+            else:
+                self.link.send(f"TIMEOUT {self.cfg.timeout_ms}")
         self._schedule_save()
+        # nicht aufspielen, wenn der gewünschte Arduino-Typ abgelehnt wurde
+        if dlg.flash_requested and self.profile.board == dlg.board.currentData():
+            self._flash_firmware()
+
+    def _change_board(self, key: str) -> bool:
+        """Arduino-Typ des Profils wechseln, Pins übernehmen. False, wenn nichts geändert wurde."""
+        old, new = boards.get(self.profile.board), boards.get(key)
+        if old.key == new.key:
+            return False
+        moved = {c.id: boards.remap_pin(c.pin, old, new, c.kind) for c in self.profile.controls}
+        problems = [f"• {c.name} ({old.pin_label(c.pin)})" for c in self.profile.controls if moved[c.id] is None]
+        if problems:
+            QMessageBox.warning(
+                self, "Arduino-Typ nicht geändert",
+                f"Diese Elemente benutzen Pins, die es beim {new.name} so nicht gibt:\n\n" +
+                "\n".join(problems) + "\n\nLege sie zuerst auf andere Pins oder lege für den anderen Arduino "
+                "ein eigenes Profil an.")
+            return False
+        self._release_held()
+        if self.link.is_ready:
+            self.link.send("RESET")  # solange die alten Pinnummern noch gelten
+        for c in self.profile.controls:
+            c.pin = moved[c.id]
+        self.profile.board = new.key
+        return True
+
+    # ============================================================ firmware
+    def _flash_firmware(self):
+        if not self._require_admin():
+            return
+        port = self.port_combo.currentData()
+        if not port:
+            QMessageBox.information(self, "Firmware aufspielen",
+                                    "Kein Port ausgewählt. Stecke den Arduino an und wähle oben den Port.")
+            return
+        self._release_held()
+        if self.link.is_open:
+            self.link.close("Getrennt", safe=True)
+        self._flashing = True
+        try:
+            dlg = FlashDialog(boards.get(self.profile.board), port, self)
+            dlg.exec()
+        finally:
+            self._flashing = False
+        if dlg.success:
+            self._refresh_ports()
+            self._connect()
 
     # ============================================================ profiles
     def _refresh_profiles(self):
@@ -522,8 +621,14 @@ class MainWindow(QMainWindow):
         if not self._require_admin():
             return
         name = self._ask_name("Neues Profil", self.cfg.unique_name("Profil"))
-        if name:
-            self.cfg.profiles.append(Profile(self.cfg.unique_name(name)))
+        if not name:
+            return
+        types = list(boards.BOARDS.values())
+        choice, ok = QInputDialog.getItem(self, "Neues Profil", "Arduino-Typ:", [b.name for b in types],
+                                          types.index(boards.get(self.profile.board)), False)
+        if ok:
+            board = next(b.key for b in types if b.name == choice)
+            self.cfg.profiles.append(Profile(self.cfg.unique_name(name), board=board))
             self._switch_profile(self.cfg.profiles[-1].name)
 
     def _profile_duplicate(self):
@@ -562,8 +667,16 @@ class MainWindow(QMainWindow):
     def _profile_export(self):
         path, _ = QFileDialog.getSaveFileName(self, "Profil exportieren", f"{self.profile.name}.json", "JSON (*.json)")
         if path:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(self.profile.to_dict(), f, ensure_ascii=False, indent=2)
+            data = self.profile.to_dict()
+            images = export_images(c.icon for c in self.profile.controls)
+            if images:
+                data["images"] = images
+            try:
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(data, f, ensure_ascii=False, indent=2)
+            except OSError as e:
+                QMessageBox.warning(self, "Export fehlgeschlagen", str(e))
+                return
             self.statusBar().showMessage(f"Exportiert: {path}", 4000)
 
     def _profile_import(self):
@@ -574,13 +687,16 @@ class MainWindow(QMainWindow):
             return
         try:
             with open(path, encoding="utf-8") as f:
-                p = Profile.from_dict(json.load(f))
+                data = json.load(f)
+            p = Profile.from_dict(data)
+            mapping = import_images(data.get("images", {}))
         except Exception as e:
             QMessageBox.warning(self, "Import fehlgeschlagen", str(e))
             return
         p.name = self.cfg.unique_name(p.name)
         for c in p.controls:
             c.id = new_id()
+            c.icon = mapping.get(c.icon, c.icon)
         self.cfg.profiles.append(p)
         self._switch_profile(p.name)
 

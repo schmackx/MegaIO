@@ -24,8 +24,13 @@ Write-Host "== MegaIO $version =="
 py packaging\make_icon.py build\MegaIO.ico
 Assert-LastExit "Icon erzeugen"
 
+# Firmware für alle Boards übersetzen und avrdude bereitlegen
+py packaging\build_firmware.py
+Assert-LastExit "Firmware"
+
 py -m PyInstaller --noconfirm --clean --log-level WARN --windowed --onedir --name MegaIO `
-    --icon "$root\build\MegaIO.ico" --distpath dist --workpath build --specpath build main.py
+    --icon "$root\build\MegaIO.ico" --add-data "$root\firmware\hex;firmware/hex" --add-data "$root\build\avrdude;avrdude" `
+    --distpath dist --workpath build --specpath build main.py
 Assert-LastExit "PyInstaller"
 
 & $iscc /Qp "/DAppVersion=$version" packaging\MegaIO.iss

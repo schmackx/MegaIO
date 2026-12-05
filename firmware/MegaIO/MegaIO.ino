@@ -1,10 +1,10 @@
 /*
-  MegaIO Firmware – Arduino Mega 2560
+  MegaIO Firmware – Arduino Mega 2560, Uno, Nano
   Wird von der MegaIO-Desktop-App per USB (115200 Baud) gesteuert.
   Die Pin-Belegung kommt komplett aus der App, hier ist nichts fest verdrahtet.
 
   Protokoll (eine Zeile pro Befehl, '\n' am Ende):
-    HELLO                 -> READY MEGAIO <version>
+    HELLO                 -> READY MEGAIO <version> <MEGA|UNO|NANO>
     PING                  -> PONG          (Heartbeat)
     RESET                 alle Pins freigeben (hochohmig)
     SAFE                  Failsafe sofort anwenden
@@ -13,7 +13,7 @@
     MODE <p> IN|INPU|AIN  Eingang / Eingang mit Pull-up / Analogeingang
     MODE <p> NONE         Pin freigeben
     SET <p> <0|1>         Ausgang schalten
-    PWM <p> <0..255>      PWM-Wert (Pins 2-13, 44-46)
+    PWM <p> <0..255>      PWM-Wert (nur PWM-Pins des Boards)
     PULSE <p> <ms> <lvl>  Pegel lvl für ms, danach Gegenpegel
     FS <p> <-1|0|1>       Failsafe-Pegel (-1 = unverändert)
     GET                   alle Zustände melden, dann END
@@ -27,9 +27,19 @@
     ERR <text>
 */
 
-#define FW_VERSION "1"
+#define FW_VERSION "2"
 
-const uint8_t NPINS = 70;  // D0..D53, A0..A15 = 54..69
+#if defined(ARDUINO_AVR_MEGA2560) || defined(ARDUINO_AVR_MEGA)
+  #define BOARD_NAME "MEGA"
+#elif defined(ARDUINO_AVR_NANO)
+  #define BOARD_NAME "NANO"
+#else
+  #define BOARD_NAME "UNO"
+#endif
+#define READY_LINE "READY MEGAIO " FW_VERSION " " BOARD_NAME
+
+const uint8_t FIRST_ANALOG = A0;                        // Mega 54, Uno/Nano 14
+const uint8_t NPINS = FIRST_ANALOG + NUM_ANALOG_INPUTS;  // Mega 70, Uno 20, Nano 22
 enum : uint8_t { M_NONE = 0, M_OUT, M_IN, M_INPU, M_AIN };
 
 uint8_t mode_[NPINS];
@@ -43,7 +53,7 @@ unsigned long pulseDur_[NPINS];
 uint8_t inRaw_[NPINS];
 uint8_t inStable_[NPINS];
 unsigned long inSince_[NPINS];
-int aLast_[16];
+int aLast_[NUM_ANALOG_INPUTS];
 
 unsigned long lastRx = 0;
 unsigned long timeoutMs = 0;
@@ -54,7 +64,9 @@ char line_[64];
 uint8_t len_ = 0;
 
 bool validPin(int p) { return p >= 2 && p < NPINS; }  // 0/1 = USB-Seriell
-bool pwmPin(int p) { return (p >= 2 && p <= 13) || (p >= 44 && p <= 46); }
+bool pwmPin(int p) { return digitalPinHasPWM(p); }
+// A6/A7 des Nano haben keinen digitalen Teil
+bool digitalCapable(int p) { return p < NUM_DIGITAL_PINS; }
 
 void report(const char *t, int p, int v) {
   Serial.print(t); Serial.print(' ');
@@ -83,8 +95,10 @@ void releasePin(int p) {
   if (mode_[p] == M_NONE) return;
   pulseOn_[p] = false;
   isPwm_[p] = false;
-  digitalWrite(p, LOW);
-  pinMode(p, INPUT);
+  if (digitalCapable(p)) {  // sonst läse digitalWrite hinter das Ende der Pin-Tabellen
+    digitalWrite(p, LOW);
+    pinMode(p, INPUT);
+  }
   mode_[p] = M_NONE;
   fs_[p] = -1;
 }
@@ -101,7 +115,7 @@ void reportPin(int p) {
     case M_OUT: report(isPwm_[p] ? "P" : "S", p, val_[p]); break;
     case M_IN:
     case M_INPU: report("IN", p, inStable_[p]); break;
-    case M_AIN: report("A", p, aLast_[p - 54]); break;
+    case M_AIN: report("A", p, aLast_[p - FIRST_ANALOG]); break;
   }
 }
 
@@ -116,7 +130,7 @@ void handle(char *s) {
   int p = a1 ? atoi(a1) : -1;
 
   if (!strcmp(cmd, "PING")) { Serial.println("PONG"); return; }
-  if (!strcmp(cmd, "HELLO")) { Serial.println("READY MEGAIO " FW_VERSION); return; }
+  if (!strcmp(cmd, "HELLO")) { Serial.println(F(READY_LINE)); return; }
   if (!strcmp(cmd, "RESET")) { for (int i = 2; i < NPINS; i++) releasePin(i); return; }
   if (!strcmp(cmd, "SAFE")) { applyFailsafe(); return; }
   if (!strcmp(cmd, "TIMEOUT")) { timeoutMs = a1 ? strtoul(a1, NULL, 10) : 0; return; }
@@ -131,6 +145,7 @@ void handle(char *s) {
   if (!strcmp(cmd, "MODE")) {
     if (!a2) { err("mode"); return; }
     if (!strcmp(a2, "NONE")) { releasePin(p); return; }
+    if (strcmp(a2, "AIN") && !digitalCapable(p)) { err("nur Analogeingang"); return; }
     if (!strcmp(a2, "OUT")) {
       uint8_t lvl = a3 ? atoi(a3) : 0;
       pulseOn_[p] = false;
@@ -152,10 +167,10 @@ void handle(char *s) {
       return;
     }
     if (!strcmp(a2, "AIN")) {
-      if (p < 54) { err("kein Analogpin"); return; }
-      pinMode(p, INPUT);
+      if (p < FIRST_ANALOG) { err("kein Analogpin"); return; }
+      if (digitalCapable(p)) pinMode(p, INPUT);
       mode_[p] = M_AIN;
-      aLast_[p - 54] = analogRead(p);
+      aLast_[p - FIRST_ANALOG] = analogRead(p - FIRST_ANALOG);
       reportPin(p);
       return;
     }
@@ -190,7 +205,7 @@ void setup() {
   Serial.begin(115200);
   for (int p = 0; p < NPINS; p++) { mode_[p] = M_NONE; fs_[p] = -1; }
   lastRx = millis();
-  Serial.println("READY MEGAIO " FW_VERSION);
+  Serial.println(F(READY_LINE));
 }
 
 void loop() {
@@ -223,10 +238,10 @@ void loop() {
 
   if (now - lastAnalog >= 100) {
     lastAnalog = now;
-    for (int p = 54; p < NPINS; p++) {
+    for (int p = FIRST_ANALOG; p < NPINS; p++) {
       if (mode_[p] != M_AIN) continue;
-      int v = analogRead(p);
-      if (abs(v - aLast_[p - 54]) >= 4) { aLast_[p - 54] = v; report("A", p, v); }
+      int v = analogRead(p - FIRST_ANALOG);  // Kanalnummer, gilt auch für A6/A7
+      if (abs(v - aLast_[p - FIRST_ANALOG]) >= 4) { aLast_[p - FIRST_ANALOG] = v; report("A", p, v); }
     }
   }
 

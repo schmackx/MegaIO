@@ -18,23 +18,7 @@ KINDS = {
 OUTPUT_KINDS = {"toggle", "momentary", "pulse", "pwm"}
 INPUT_KINDS = {"input", "analog"}
 
-PWM_PINS = list(range(2, 14)) + [44, 45, 46]
-DIGITAL_PINS = list(range(2, 54))
-ANALOG_PINS = list(range(54, 70))
-
-SWATCHES = ["#5b8cff", "#22c55e", "#f59e0b", "#ef4444", "#a855f7", "#06b6d4", "#ec4899", "#94a3b8"]
-
-
-def pin_label(p: int) -> str:
-    return f"A{p - 54}" if p >= 54 else f"D{p}"
-
-
-def allowed_pins(kind: str) -> list[int]:
-    if kind == "pwm":
-        return PWM_PINS
-    if kind == "analog":
-        return ANALOG_PINS
-    return DIGITAL_PINS + ANALOG_PINS
+SWATCHES = ["#2f6f9f", "#3d8b5f", "#c08429", "#b4483f", "#7a5c99", "#2c8c8c", "#a85a7c", "#6b747c"]
 
 
 def new_id() -> str:
@@ -51,7 +35,7 @@ class Control:
     col: int = 0
     w: int = 1
     h: int = 1
-    color: str = "#5b8cff"
+    color: str = "#2f6f9f"
     icon: str = ""
     on_text: str = ""
     off_text: str = ""
@@ -78,27 +62,30 @@ class Profile:
     name: str
     columns: int = 4
     controls: list[Control] = field(default_factory=list)
+    board: str = "mega"  # Schlüssel aus boards.BOARDS
 
     def to_dict(self) -> dict:
-        return {"name": self.name, "columns": self.columns,
+        return {"name": self.name, "columns": self.columns, "board": self.board,
                 "controls": [asdict(c) for c in self.controls]}
 
     @staticmethod
     def from_dict(d: dict) -> "Profile":
         return Profile(name=d.get("name", "Profil"), columns=int(d.get("columns", 4)),
+                       board=str(d.get("board", "mega")),
                        controls=[Control.from_dict(c) for c in d.get("controls", [])])
 
 
 def demo_profile() -> Profile:
     return Profile("Standard", 4, [
-        Control(new_id(), "Licht", "toggle", 22, 0, 0, color="#f59e0b", icon="💡"),
-        Control(new_id(), "Hupe", "momentary", 23, 0, 1, color="#ef4444", icon="📣"),
-        Control(new_id(), "Tür öffnen", "pulse", 24, 0, 2, color="#22c55e", icon="🚪", pulse_ms=800),
-        Control(new_id(), "Lüfter", "toggle", 25, 0, 3, color="#06b6d4", icon="🌀", on_text="LÄUFT", off_text="STOP"),
-        Control(new_id(), "LED-Streifen", "pwm", 9, 1, 0, w=2, color="#a855f7", icon="✨"),
-        Control(new_id(), "Endschalter", "input", 30, 1, 2, color="#22c55e", inverted=True,
-                on_text="BETÄTIGT", off_text="FREI"),
-        Control(new_id(), "Poti", "analog", 54, 1, 3, color="#5b8cff"),
+        Control(new_id(), "Licht", "toggle", 22, 0, 0, color="#c08429", icon="pic:lampe"),
+        Control(new_id(), "Hupe", "momentary", 23, 0, 1, color="#b4483f", icon="pic:hupe"),
+        Control(new_id(), "Tür öffnen", "pulse", 24, 0, 2, color="#3d8b5f", icon="pic:tuer", pulse_ms=800),
+        Control(new_id(), "Lüfter", "toggle", 25, 0, 3, color="#2c8c8c", icon="pic:luefter",
+                on_text="LÄUFT", off_text="STOP"),
+        Control(new_id(), "LED-Streifen", "pwm", 9, 1, 0, w=2, color="#7a5c99", icon="pic:led"),
+        Control(new_id(), "Endschalter", "input", 30, 1, 2, color="#3d8b5f", icon="pic:endschalter",
+                inverted=True, on_text="BETÄTIGT", off_text="FREI"),
+        Control(new_id(), "Poti", "analog", 54, 1, 3, color="#2f6f9f", icon="pic:poti"),
     ])
 
 

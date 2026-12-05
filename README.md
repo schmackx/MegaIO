@@ -1,19 +1,28 @@
-# MegaIO – Arduino-Mega-Steuerpult
+# MegaIO – Arduino-Steuerpult
 
-Mit dieser Desktop-App (Windows und Linux) schaltest du die Ausgänge eines Arduino Mega per USB. Die Bedienung geht mit Maus oder Touch. Jede Kachel lässt sich in der App frei einstellen.
+Mit dieser Desktop-App (Windows und Linux) schaltest du die Ausgänge eines Arduino (Mega 2560, Uno oder Nano) per USB. Die Bedienung geht mit Maus oder Touch. Jede Kachel lässt sich in der App frei einstellen.
 
 ## Installation unter Windows
 1. Lade unter [Releases](https://github.com/schmackx/DesktopArduinoSteuerung/releases/latest) die Datei `MegaIO-Setup-x.y.z.exe` herunter.
 2. Starte sie. Python und Admin-Rechte brauchst du nicht.
 3. Zeigt Windows „Der Computer wurde durch Windows geschützt“, klicke auf **Weitere Informationen** und dann auf **Trotzdem ausführen**. Die Meldung kommt, weil der Installer nicht digital signiert ist.
-4. Spiele einmal die Firmware auf den Arduino (nächster Abschnitt). Nach der Installation findest du sie im Startmenü unter **MegaIO Firmware (Arduino)**.
+4. Spiele einmal die Firmware auf den Arduino: Port wählen, **⚙ Einstellungen**, Arduino-Typ prüfen, **Firmware aufspielen …**. Die Arduino IDE brauchst du dafür nicht.
 
 **Update:** Lade die neue Setup-Datei herunter, schließe MegaIO und starte das Setup. Es erkennt die vorhandene Version und aktualisiert sie. Profile, Einstellungen und Admin-Passwort bleiben erhalten. Die installierte Version steht in der Titelzeile.
 
 ## 1. Firmware aufspielen
-1. Öffne `firmware/MegaIO/MegaIO.ino` in der Arduino IDE.
-2. Wähle **Board: Arduino Mega or Mega 2560** und den richtigen Port, dann klicke auf **Hochladen**.
-3. Optionaler Test im Seriellen Monitor (115200 Baud, Zeilenende „Neue Zeile“): `HELLO` muss `READY MEGAIO 1` zurückgeben.
+**Aus der App (empfohlen):** Port wählen → **Einstellungen** (Zahnrad) → **Arduino-Typ** wählen → **Firmware aufspielen …**. Beim Nano probiert die App beide Bootloader (neu und alt). Das vorhandene Programm auf dem Arduino wird überschrieben.
+
+**Mit der Arduino IDE:** Öffne `firmware/MegaIO/MegaIO.ino`, wähle Board und Port und klicke auf **Hochladen**. Test im Seriellen Monitor (115200 Baud, „Neue Zeile“): `HELLO` gibt z. B. `READY MEGAIO 2 MEGA` zurück.
+
+## Arduino-Typen
+| Typ | Digital | Analog | PWM |
+|---|---|---|---|
+| Mega 2560 | D2–D53, A0–A15 | A0–A15 | D2–D13, D44–D46 |
+| Uno | D2–D13, A0–A5 | A0–A5 | D3, D5, D6, D9, D10, D11 |
+| Nano (ATmega328P) | D2–D13, A0–A5 | A0–A7 | D3, D5, D6, D9, D10, D11 |
+
+Der Typ gilt je Profil. Meldet der verbundene Arduino einen anderen Typ, schaltet die App nichts und trennt die Verbindung.
 
 ## 2. App aus dem Quellcode starten (für Entwickler und Linux)
 ```bash
@@ -42,12 +51,12 @@ Die App startet immer in der Rolle **Benutzer**. Zum Umstellen musst du dich als
 
 ## Bedienung
 - Wähle oben den Port und klicke auf **Verbinden**. Ist der Arduino angesteckt, verbindet sich die App ab dem zweiten Mal automatisch.
-- Mit **✎ Bearbeiten** wechselst du in den Bearbeitungsmodus. Dort gilt: Kachel antippen = Einstellungen öffnen, Kachel ziehen = verschieben oder mit einer anderen tauschen, „+“ = neues Element anlegen.
+- Mit **Bearbeiten** wechselst du in den Bearbeitungsmodus, mit **Speichern** (derselbe Knopf) beendest du ihn. Dort gilt: Kachel antippen = Einstellungen öffnen, Kachel ziehen = verschieben oder mit einer anderen tauschen, „+“ = neues Element anlegen.
 - Mit **F11** schaltest du auf Vollbild, z. B. für einen Touchscreen.
 - Unter **⋯** neben dem Profil kannst du Profile anlegen, duplizieren, umbenennen, löschen, exportieren und importieren.
 - **⚙** öffnet die Einstellungen: Failsafe-Zeit, Anzahl Spalten, Kachelhöhe und automatisches Verbinden.
 - **Log** blendet die Kommunikation mit dem Arduino ein.
-- **☀ / 🌙** wechselt zwischen hellem und dunklem Design. Die Wahl wird gespeichert.
+- **Sonne / Mond** wechselt zwischen hellem und dunklem Design. Die Wahl wird gespeichert.
 
 ## Element-Typen
 | Typ | Funktion |
@@ -59,7 +68,7 @@ Die App startet immer in der Rolle **Benutzer**. Zum Umstellen musst du dich als
 | Eingang digital | Zeigt einen Pin an (Endschalter, Taster), mit Entprellung und optionalem Pull-up |
 | Eingang analog | Zeigt A0–A15 an, frei skalierbar mit Einheit |
 
-Für jedes Element stellst du ein: Name, Symbol (Emoji), Farbe, Beschriftung für AN und AUS, Logik invertieren (für Low-aktive Relais), Failsafe (aus, an oder unverändert), Zustand nach Neustart wiederherstellen, Verriegelungsgruppe, Tastenkürzel und Größe (1–4 × 1–4 Kacheln).
+Für jedes Element wählst du zuerst **Ausgang** oder **Eingang**. Das Symbol ist ein mitgeliefertes Piktogramm, ein eigenes Bild (PNG, JPG, SVG …) oder ein Emoji; eigene Bilder werden beim Profil-Export mitgenommen. Außerdem stellst du ein: Name, Farbe, Beschriftung für AN und AUS, Logik invertieren (für Low-aktive Relais), Failsafe (aus, an oder unverändert), Zustand nach Neustart wiederherstellen, Verriegelungsgruppe, Tastenkürzel und Größe (1–4 × 1–4 Kacheln).
 
 ## Sicherheit
 - **Failsafe:** Die App schickt alle 500 ms ein Lebenszeichen. Kommt länger als die eingestellte Zeit (Standard 2 s) keines an, schaltet der Arduino jeden Ausgang auf seinen Failsafe-Zustand. Beim Trennen und Schließen der App passiert das sofort.
@@ -82,7 +91,7 @@ winget install JRSoftware.InnoSetup
 ```
 Neue Version veröffentlichen:
 1. Versionsnummer in `app/__init__.py` erhöhen, z. B. auf `1.1.0`. Dann committen und pushen.
-2. Installer bauen:
+2. Installer bauen (braucht auf dem Build-PC den Arduino-AVR-Core aus der Arduino IDE, um die Firmware zu übersetzen):
    ```powershell
    powershell -ExecutionPolicy Bypass -File packaging\build.ps1
    ```
@@ -93,7 +102,9 @@ Neue Version veröffentlichen:
 
 Die `AppId` in `packaging/MegaIO.iss` darf sich nie ändern, sonst wird aus dem Update eine zweite Installation.
 
-Unter Linux baust du das Programm mit `pyinstaller --noconsole --onefile --name MegaIO main.py`.
+Der Installer enthält die fertige Firmware und das Programm `avrdude` (GPL, siehe `packaging/avrdude_HINWEIS.txt`).
+
+Unter Linux: erst `python3 packaging/build_firmware.py`, dann `pyinstaller --noconsole --onefile --name MegaIO --add-data firmware/hex:firmware/hex main.py` (avrdude aus der Paketverwaltung).
 
 ## Wo liegen die Einstellungen?
 Alles steht in einer `config.json`:

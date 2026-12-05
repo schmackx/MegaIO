@@ -5,14 +5,15 @@ import time
 from PySide6.QtCore import QIODevice, QObject, Qt, QTimer, Signal
 from PySide6.QtSerialPort import QSerialPort, QSerialPortInfo
 
+FIRMWARE_VERSION = "2"  # muss zu FW_VERSION in MegaIO.ino passen
 ARDUINO_VIDS = {0x2341, 0x2A03, 0x1A86, 0x10C4, 0x0403}  # Arduino, CH340, CP210x, FTDI
 
 
 class SerialLink(QObject):
-    """USB-Verbindung zum Mega: Zeilenprotokoll, Heartbeat, Sendepuffer."""
+    """USB-Verbindung zum Arduino: Zeilenprotokoll, Heartbeat, Sendepuffer."""
 
     opened = Signal(str)
-    ready = Signal(str)
+    ready = Signal(str, str)  # Firmware-Version, Board-Name der Firmware
     closed = Signal(str)
     rx = Signal(str)
     tx = Signal(str)
@@ -117,7 +118,7 @@ class SerialLink(QObject):
 
     # -------------------------------------------------------------- intern
     def _flush(self):
-        budget = 32  # Mega hat nur 64 Byte Empfangspuffer
+        budget = 32  # der Arduino hat nur 64 Byte Empfangspuffer
         while self._queue and budget > 0:
             data = (self._queue.pop(0) + "\n").encode()
             self.port.write(data)
@@ -158,7 +159,8 @@ class SerialLink(QObject):
             self.is_ready = True
             self._hello_t.stop()
             self._hb.start()
-            self.ready.emit(parts[2] if len(parts) > 2 else "?")
+            # Firmware 1 nannte kein Board, sie gab es nur für den Mega
+            self.ready.emit(parts[2] if len(parts) > 2 else "?", parts[3] if len(parts) > 3 else "MEGA")
             return
         try:
             if cmd == "S":

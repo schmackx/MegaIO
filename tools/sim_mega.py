@@ -31,7 +31,7 @@ def handle(line):
     if cmd == "PING":
         out("PONG")
     elif cmd == "HELLO":
-        out("READY MEGAIO 1")
+        out("READY MEGAIO 2 MEGA")
     elif cmd == "RESET":
         mode.clear(); val.clear(); fs.clear(); pulse.clear()
     elif cmd == "TIMEOUT":
@@ -69,7 +69,7 @@ def failsafe():
     out("FAILSAFE")
 
 
-out("READY MEGAIO 1")
+out("READY MEGAIO 2 MEGA")
 buf, t_in, t_a = b"", time.time(), time.time()
 while True:
     r, _, _ = select.select([master], [], [], 0.02)

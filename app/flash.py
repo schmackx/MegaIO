@@ -1,0 +1,170 @@
+"""Firmware ohne Arduino IDE aufspielen: ruft avrdude mit der mitgelieferten .hex-Datei auf."""
+import glob
+import os
+import shutil
+
+from PySide6.QtCore import QProcess
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar, QPushButton, QVBoxLayout
+
+from .boards import BoardType
+from .resources import resource
+
+
+def find_avrdude() -> tuple[str, str] | None:
+    """(avrdude, avrdude.conf): mitgeliefert, sonst aus einer vorhandenen Arduino-Installation."""
+    exe = "avrdude.exe" if os.name == "nt" else "avrdude"
+    candidates = [(resource("avrdude", exe), resource("avrdude", "avrdude.conf"))]
+    home = os.environ.get("LOCALAPPDATA") if os.name == "nt" else os.path.expanduser("~/.arduino15")
+    if home:
+        root = os.path.join(home, "Arduino15") if os.name == "nt" else home
+        for d in sorted(glob.glob(os.path.join(root, "packages", "arduino", "tools", "avrdude", "*")), reverse=True):
+            candidates.append((os.path.join(d, "bin", exe), os.path.join(d, "etc", "avrdude.conf")))
+    for pair in candidates:
+        if all(os.path.isfile(x) for x in pair):
+            return pair
+    path = shutil.which("avrdude")
+    if path:
+        conf = os.path.join(os.path.dirname(os.path.dirname(path)), "etc", "avrdude.conf")
+        return path, conf if os.path.isfile(conf) else ""
+    return None
+
+
+def hex_path(board: BoardType) -> str:
+    return resource("firmware", "hex", f"{board.key}.hex")
+
+
+def avrdude_args(conf: str, board: BoardType, port: str, baud: int, hexfile: str) -> list[str]:
+    args = ["-C", conf] if conf else []
+    args += ["-p", board.mcu, "-c", board.programmer, "-P", port, "-b", str(baud)]
+    if board.programmer == "wiring":
+        args.append("-D")  # Mega-Bootloader löscht selbst
+    return args + ["-U", f"flash:w:{hexfile}:i"]
+
+
+class FlashDialog(QDialog):
+    """Der Port muss vorher geschlossen sein."""
+
+    def __init__(self, board: BoardType, port: str, parent=None):
+        super().__init__(parent)
+        self.board, self.port = board, port
+        self.success = False
+        self._bauds: list[int] = []
+        self.setWindowTitle("Firmware aufspielen")
+        self.setMinimumWidth(620)
+
+        title = QLabel("Firmware aufspielen")
+        title.setObjectName("DialogTitle")
+        info = QLabel(
+            f"<b>{board.name}</b> an <b>{port}</b><br><br>"
+            "Das vorhandene Programm auf dem Arduino wird überschrieben. Währenddessen sind die Ausgänge "
+            "kurz undefiniert – trenne vorher gefährliche Lasten (Motoren, Heizungen). "
+            "Stelle sicher, dass der Arduino-Typ stimmt, und ziehe das USB-Kabel nicht ab.")
+        info.setObjectName("Info")
+        info.setWordWrap(True)
+
+        self.status = QLabel("Bereit.")
+        self.status.setWordWrap(True)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 1)
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(8)
+        self.log = QPlainTextEdit()
+        self.log.setObjectName("Log")
+        self.log.setReadOnly(True)
+        self.log.setFixedHeight(190)
+
+        self.close_btn = QPushButton("Schließen")
+        self.close_btn.setAutoDefault(False)
+        self.close_btn.clicked.connect(self.reject)
+        self.start_btn = QPushButton("Jetzt aufspielen")
+        self.start_btn.setObjectName("Primary")
+        self.start_btn.clicked.connect(self.start)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        buttons.addWidget(self.close_btn)
+        buttons.addWidget(self.start_btn)
+
+        v = QVBoxLayout(self)
+        v.setContentsMargins(22, 18, 22, 18)
+        v.setSpacing(12)
+        for w in (title, info, self.status, self.bar, self.log):
+            v.addWidget(w)
+        v.addLayout(buttons)
+
+        self.proc = QProcess(self)
+        self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self.proc.readyReadStandardOutput.connect(self._output)
+        self.proc.finished.connect(self._finished)
+        self.proc.errorOccurred.connect(self._process_error)
+
+        self.tool = find_avrdude()
+        if self.tool is None:
+            self._fail("Das Programm avrdude wurde nicht gefunden.")
+            self.start_btn.setEnabled(False)
+        elif not os.path.isfile(hex_path(board)):
+            self._fail(f"Die Firmware-Datei für {board.name} fehlt (aus dem Quellcode zuerst "
+                       "packaging/build_firmware.py ausführen).")
+            self.start_btn.setEnabled(False)
+
+    @property
+    def busy(self) -> bool:
+        return self.proc.state() != QProcess.ProcessState.NotRunning
+
+    def start(self):
+        self._bauds = list(self.board.bauds)
+        self.log.clear()
+        self.start_btn.setEnabled(False)
+        self.close_btn.setEnabled(False)
+        self.bar.setRange(0, 0)
+        self._attempt()
+
+    def _attempt(self):
+        baud = self._bauds.pop(0)
+        self.status.setText(f"Übertrage Firmware ({baud} Baud) …")
+        exe, conf = self.tool
+        self.proc.start(exe, avrdude_args(conf, self.board, self.port, baud, hex_path(self.board)))
+
+    def _output(self):
+        text = bytes(self.proc.readAllStandardOutput().data()).decode(errors="replace")
+        cursor = self.log.textCursor()
+        cursor.movePosition(cursor.MoveOperation.End)
+        cursor.insertText(text.replace("\r", ""))
+        self.log.setTextCursor(cursor)
+
+    def _finished(self, code: int, status):
+        self._output()
+        if code == 0 and status == QProcess.ExitStatus.NormalExit:
+            self.success = True
+            self._done()
+            self.status.setText("Fertig. Die Firmware ist aufgespielt.")
+            self.bar.setValue(1)
+            self.start_btn.hide()
+        elif self._bauds:
+            self._attempt()  # anderer Bootloader
+        else:
+            self._fail("Aufspielen fehlgeschlagen. Prüfe Arduino-Typ, Port und USB-Kabel und schließe andere "
+                       "Programme, die den Port benutzen. Details stehen unten.")
+
+    def _process_error(self, err):
+        if err == QProcess.ProcessError.FailedToStart:
+            self._fail(f"avrdude lässt sich nicht starten: {self.proc.errorString()}")
+
+    def _done(self):
+        self.bar.setRange(0, 1)
+        self.bar.setValue(0)
+        self.close_btn.setEnabled(True)
+
+    def _fail(self, message: str):
+        self._done()
+        self.status.setText(message)
+        self.start_btn.setEnabled(True)
+
+    def reject(self):
+        if not self.busy:  # nie mitten im Schreiben abbrechen
+            super().reject()
+
+    def closeEvent(self, ev):
+        if self.busy:
+            ev.ignore()
+        else:
+            super().closeEvent(ev)
