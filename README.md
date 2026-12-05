@@ -53,6 +53,7 @@ Die App startet immer in der Rolle **Benutzer**. Zum Umstellen musst du dich als
 - Wähle oben den Port und klicke auf **Verbinden**. Ist der Arduino angesteckt, verbindet sich die App ab dem zweiten Mal automatisch.
 - Mit **Bearbeiten** wechselst du in den Bearbeitungsmodus, mit **Speichern** (derselbe Knopf) beendest du ihn. Dort gilt: Kachel antippen = Einstellungen öffnen, Kachel ziehen = verschieben oder mit einer anderen tauschen, „+“ = neues Element anlegen.
 - Mit **F11** schaltest du auf Vollbild, z. B. für einen Touchscreen.
+- **Kleine Bildschirme** (z. B. 7 Zoll): Reicht die Breite nicht, zeigt die Kopfleiste nur Symbole oder wird zweizeilig, und die Kacheln rutschen in weniger Spalten (das gespeicherte Raster bleibt; beim Bearbeiten siehst du es wieder). Fenster passen sich dem Bildschirm an, zu hohe lassen sich rollen.
 - Unter **⋯** neben dem Profil kannst du Profile anlegen, duplizieren, umbenennen, löschen, exportieren und importieren.
 - **⚙** öffnet die Einstellungen: Failsafe-Zeit, Anzahl Spalten, Kachelhöhe und automatisches Verbinden.
 - **Log** blendet die Kommunikation mit dem Arduino ein.

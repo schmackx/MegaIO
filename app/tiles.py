@@ -547,6 +547,7 @@ class Board(QWidget):
     message = Signal(str)
 
     MAX_COLS = 16
+    MIN_TILE = 165  # schmaler werden Kacheln nicht, dann rutschen sie untereinander
 
     def __init__(self):
         super().__init__()
@@ -567,6 +568,7 @@ class Board(QWidget):
         outer.addLayout(self.grid)
         outer.addStretch(1)
         self._rows_used = 0
+        self._shown_cols = 0
 
     def set_profile(self, profile: Profile):
         self.profile = profile
@@ -614,8 +616,9 @@ class Board(QWidget):
         except LogicError:
             self.logic_roles = {}  # fehlerhafte Logik läuft nicht
         self.normalize()
-        cols = self.profile.columns
-        rows = max((c.row + c.h for c in self.profile.controls), default=0)
+        cols, places = self._layout()
+        self._shown_cols = cols
+        rows = max((r + h for r, _, h, _w in places.values()), default=0)
         if self.edit or rows == 0:
             rows += 1
         occ: set = set()
@@ -624,8 +627,9 @@ class Board(QWidget):
             t = cls(c, self)
             t.setMinimumHeight(max(100, self.tile_h) * c.h + self.grid.spacing() * (c.h - 1))
             self.tiles[c.id] = t
-            self.grid.addWidget(t, c.row, c.col, c.h, c.w)
-            occ |= self.cells(c)
+            row, col, h, w = places[c.id]
+            self.grid.addWidget(t, row, col, h, w)
+            occ |= {(rr, kk) for rr in range(row, row + h) for kk in range(col, col + w)}
         for r in range(rows):
             for k in range(cols):
                 if (r, k) not in occ:
@@ -637,6 +641,47 @@ class Board(QWidget):
         for r in range(max(rows, self._rows_used)):
             self.grid.setRowMinimumHeight(r, self.tile_h if r < rows else 0)
         self._rows_used = rows
+
+    def _fitting_columns(self) -> int:
+        if self.edit:  # beim Bearbeiten gilt das echte Raster, sonst stimmen die Plätze nicht
+            return self.profile.columns
+        margins = self.layout().contentsMargins()
+        free = self.width() - margins.left() - margins.right() + self.grid.spacing()
+        return max(1, min(self.profile.columns, free // (self.MIN_TILE + self.grid.spacing())))
+
+    def _layout(self) -> tuple[int, dict]:
+        """(Spalten, {Element-ID: (Zeile, Spalte, Höhe, Breite)}).
+
+        Passen nicht alle Spalten nebeneinander, werden die Kacheln in Lesereihenfolge neu verteilt;
+        das gespeicherte Raster bleibt unverändert.
+        """
+        cols = self._fitting_columns()
+        if cols >= self.profile.columns:
+            return cols, {c.id: (c.row, c.col, c.h, c.w) for c in self.profile.controls}
+        places, occupied, start = {}, set(), 0
+        for c in sorted(self.profile.controls, key=lambda c: (c.row, c.col)):
+            w = min(c.w, cols)
+            n = start
+            while True:
+                row, col = divmod(n, cols)
+                cells = {(rr, kk) for rr in range(row, row + c.h) for kk in range(col, col + w)}
+                if col + w <= cols and not cells & occupied:
+                    break
+                n += 1
+            places[c.id] = (row, col, c.h, w)
+            occupied |= cells
+            start = n
+        return cols, places
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        if self.profile and self._fitting_columns() != self._shown_cols:
+            QTimer.singleShot(0, self, self._reflow)
+
+    def _reflow(self):
+        if self.profile and self._fitting_columns() != self._shown_cols:
+            self.release_all()  # gedrückte Taster nicht „hängen“ lassen
+            self.rebuild()
 
     def fits(self, c: Control) -> bool:
         if c.col < 0 or c.row < 0 or c.col + c.w > self.profile.columns:

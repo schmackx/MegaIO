@@ -1,8 +1,10 @@
+import os
+import tempfile
 from string import Template
 
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPalette, QPen, QPixmap
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QMenu, QStyledItemDelegate
 
 # Ruhiger Werkzeug-Look: Grautöne, ein zurückhaltendes Petrol als Akzent, kantige Elemente.
 ICON_ACCENT = "#14696d"
@@ -68,16 +70,30 @@ QPushButton#Primary:hover, QPushButton#Save:hover { background: $accent_hover; b
 QPushButton#Danger { background: $danger_bg; border: 1px solid $danger_border; color: $danger_fg; }
 QPushButton#Danger:hover { background: $danger_hover; }
 QPushButton#Icon, QToolButton#Icon { padding-left: 0; padding-right: 0; min-width: 32px; }
+QPushButton[compact="true"] { padding-left: 8px; padding-right: 8px; min-width: 18px; }
 QPushButton#Segment { padding: 8px 12px; text-align: left; }
 QPushButton#Segment:checked { background: $selection; border: 2px solid $accent; }
 QToolButton::menu-indicator { image: none; width: 0px; }
 
-QComboBox { background: $btn; border: 1px solid $border; border-radius: 3px; padding: 5px 10px; min-height: 20px; }
-QComboBox:hover { border-color: $border_hover; }
-QComboBox::drop-down { border: none; width: 24px; }
-QComboBox QAbstractItemView {
-    background: $btn; border: 1px solid $border; selection-background-color: $selection; selection-color: $strong; outline: 0; padding: 2px;
+QComboBox {
+    combobox-popup: 0;
+    background: $btn; border: 1px solid $border; border-radius: 6px; padding: 5px 28px 5px 11px; min-height: 20px;
+    selection-background-color: $selection; selection-color: $strong;
 }
+QComboBox:hover { background: $btn_hover; border-color: $accent; }
+QComboBox:focus, QComboBox:on { border-color: $accent; }
+QComboBox:disabled { color: $disabled; border-color: $border; }
+QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: center right; border: none; width: 26px; }
+QComboBox::down-arrow { image: url("$arrow"); width: 12px; height: 8px; }
+QComboBox::down-arrow:on { image: url("$arrow_up"); }
+QComboBox QLineEdit { background: transparent; border: none; padding: 0; }
+QComboBoxPrivateContainer { background: transparent; border: none; }
+QComboBox QAbstractItemView {
+    background: $bar; border: 1px solid $border_hover; border-radius: 8px; padding: 5px; outline: 0;
+}
+QComboBox QAbstractItemView::item { min-height: 30px; padding: 0 10px; border-radius: 5px; color: $text; }
+QComboBox QAbstractItemView::item:hover { background: $btn_hover; }
+QComboBox QAbstractItemView::item:selected { background: $selection; color: $strong; }
 QLineEdit, QSpinBox, QDoubleSpinBox, QKeySequenceEdit, QPlainTextEdit, QTimeEdit {
     background: $input_bg; border: 1px solid $border; border-radius: 3px; padding: 5px 7px;
     selection-background-color: $selection; selection-color: $strong;
@@ -95,12 +111,13 @@ QTabBar::tab:selected { color: $strong; border-bottom: 2px solid $accent; font-w
 QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
 QScrollBar::handle:vertical { background: $track; border-radius: 2px; min-height: 30px; }
 QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 QStatusBar { background: $bar; color: $muted; border-top: 1px solid $bar_border; }
 QStatusBar::item { border: none; }
-QMenu { background: $btn; border: 1px solid $border; padding: 3px; }
-QMenu::item { padding: 6px 20px; }
-QMenu::item:selected { background: $selection; }
-QMenu::separator { height: 1px; background: $border; margin: 3px 6px; }
+QMenu { background: $bar; border: 1px solid $border_hover; border-radius: 8px; padding: 5px; }
+QMenu::item { padding: 7px 22px; border-radius: 5px; }
+QMenu::item:selected { background: $selection; color: $strong; }
+QMenu::separator { height: 1px; background: $border; margin: 4px 8px; }
 QPlainTextEdit#Log {
     font-family: "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace; font-size: 9pt;
     border-radius: 0; border: none; border-top: 1px solid $bar_border; background: $log_bg; color: $pill_fg;
@@ -156,12 +173,73 @@ def _qpalette() -> QPalette:
     return pal
 
 
+def _arrow(up: bool) -> str:
+    """Pfeil der Auswahlfelder als Bilddatei in der Farbe des Designs (QSS braucht eine Datei)."""
+    folder = os.path.join(tempfile.gettempdir(), "megaio_design")
+    os.makedirs(folder, exist_ok=True)
+    name = os.path.join(folder, f"pfeil_{_current}_{'auf' if up else 'ab'}")
+    for scale, suffix in ((1, ""), (2, "@2x")):
+        pm = QPixmap(12 * scale, 8 * scale)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.scale(scale, scale)
+        pen = QPen(qcolor("accent" if up else "muted"), 1.8)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        ends, tip = (5.8, 2.2) if up else (2.2, 5.8)
+        p.drawPolyline([QPointF(2, ends), QPointF(6, tip), QPointF(10, ends)])
+        p.end()
+        pm.save(name + suffix + ".png")
+    return (name + ".png").replace("\\", "/")
+
+
+class _Popups(QObject):
+    """Aufklapplisten und Menüs: runde Ecken, luftige Zeilen, Liste so breit wie der längste Eintrag."""
+
+    def eventFilter(self, obj, ev):
+        t = ev.type()
+        if t == QEvent.Type.Polish:
+            if isinstance(obj, QComboBox) and not obj.property("schick"):
+                obj.setProperty("schick", True)
+                if not obj.property("eigene_liste"):
+                    obj.setItemDelegate(QStyledItemDelegate(obj))  # sonst wirken die ::item-Regeln nicht
+                obj.setMaxVisibleItems(12)
+                _round(obj.view().window())
+            elif isinstance(obj, QMenu) and not obj.property("schick"):
+                obj.setProperty("schick", True)
+                _round(obj)
+        elif t == QEvent.Type.Show and obj.isWidgetType() and obj.inherits("QComboBoxPrivateContainer"):
+            view = obj.findChild(QAbstractItemView)
+            if view:
+                screen = obj.screen().availableGeometry()
+                width = min(max(obj.width(), view.sizeHintForColumn(0) + 36), screen.width())
+                obj.resize(width, obj.height())
+                if obj.x() + width > screen.right():
+                    obj.move(screen.right() - width + 1, obj.y())
+        return False
+
+
+def _round(popup) -> None:
+    popup.setWindowFlags(popup.windowFlags() | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.NoDropShadowWindowHint)
+    popup.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+
+_popups: _Popups | None = None
+
+
 def apply_theme(name: str) -> None:
     global _current
     _current = name if name in PALETTES else "dark"
     app = QApplication.instance()
     app.setPalette(_qpalette())
-    app.setStyleSheet(_QSS.substitute(PALETTES[_current]))
+    global _popups
+    if _popups is None:
+        _popups = _Popups(app)
+        app.installEventFilter(_popups)
+    app.setStyleSheet(_QSS.substitute(PALETTES[_current], arrow=_arrow(False), arrow_up=_arrow(True)))
 
 
 def app_font() -> QFont:

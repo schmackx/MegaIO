@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBo
 from . import boards, logic
 from .config import KINDS, Profile, new_id
 from .theme import color, make_icon, qcolor
+from .ui import is_small
 
 W = 168          # Bausteinbreite
 HEAD = 40        # Titel und Kurztext
@@ -771,6 +772,11 @@ class LogicEditor(QMainWindow):
         self.resize(min(1280, screen.width() - 40), min(800, screen.height() - 60))
         if window.cfg.logic_geometry:
             self.restoreGeometry(QByteArray.fromBase64(window.cfg.logic_geometry.encode()))
+        if is_small(screen):
+            self.side.setMinimumWidth(210)
+            split.setSizes([180, 500, 220])
+            help_line.hide()  # der Platz wird für die Netzwerke gebraucht
+            self.setWindowState(Qt.WindowState.WindowMaximized)
         self._build_properties()
         self._check()
         self.refresh_online()
@@ -860,6 +866,8 @@ class LogicEditor(QMainWindow):
         v.setContentsMargins(0, 0, 8, 0)
         v.setSpacing(3)
 
+        small = is_small(self.window_.screen().availableGeometry())  # nur die Kurznamen zeigen
+
         def head(text):
             lab = QLabel(text)
             lab.setObjectName("Muted")
@@ -875,7 +883,7 @@ class LogicEditor(QMainWindow):
             head(group)
             for key, bt in logic.TYPES.items():
                 if bt.group == group:
-                    text = bt.title if len(bt.label) > 20 else f"{bt.title}   {bt.label}"
+                    text = bt.title if small or len(bt.label) > 20 else f"{bt.title}   {bt.label}"
                     b = PaletteButton(text, key, f"<b>{bt.label}</b><p>{bt.help}</p>")
                     b.clicked.connect(lambda _=False, k=key: self.add(k))
                     v.addWidget(b)

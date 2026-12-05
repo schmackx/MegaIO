@@ -5,12 +5,14 @@ import tempfile
 
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
-                               QPlainTextEdit, QProgressBar, QPushButton, QVBoxLayout)
+                               QPlainTextEdit, QProgressBar, QPushButton, QVBoxLayout,
+                               QWidget)
 
 from . import drivers, fwbuild
 from .boards import BoardType
 from .config import Profile, config_dir
 from .resources import resource
+from .ui import FitScroll, fit_dialog
 
 WARNING = ("<b>Achtung: Das funktioniert möglicherweise nicht.</b> Der Code aus einem Paket wird in die Firmware "
            "eingebaut. Die Firmware lässt sich dann vielleicht nicht übersetzen, oder der Arduino bleibt hängen – "
@@ -44,10 +46,9 @@ class DriverDialog(QDialog):
         self.profile = profile
         self.with_drivers = True
         self.setWindowTitle("Treiberpakete")
-        self.setMinimumWidth(640)
 
         self.list = QListWidget()
-        self.list.setMinimumHeight(130)
+        self.list.setMinimumHeight(80)
         self.list.currentItemChanged.connect(lambda *_: self._selected())
         self.info = _label("")
 
@@ -70,15 +71,21 @@ class DriverDialog(QDialog):
         v.setContentsMargins(22, 18, 22, 18)
         v.setSpacing(12)
         v.addWidget(_label("Treiberpakete", "DialogTitle"))
-        v.addWidget(_label(WARNING, "Info"))
-        v.addWidget(_label("Ein Paket ist eine ZIP-Datei mit „treiber.json“, „treiber.cpp“ und bei Bedarf den "
+        body = QWidget()
+        inner = QVBoxLayout(body)
+        inner.setContentsMargins(0, 0, 0, 0)
+        inner.setSpacing(12)
+        inner.addWidget(_label(WARNING, "Info"))
+        inner.addWidget(_label("Ein Paket ist eine ZIP-Datei mit „treiber.json“, „treiber.cpp“ und bei Bedarf den "
                            "Dateien einer Arduino-Bibliothek. Eine Bibliothek allein reicht nicht. Treiber liefern "
                            "bis zu 4 Messwerte; nur Mega 2560."))
-        v.addWidget(self.list)
-        v.addWidget(self.info)
-        v.addLayout(edit)
+        inner.addWidget(self.list, 1)
+        inner.addWidget(self.info)
+        inner.addLayout(edit)
+        v.addWidget(FitScroll(body), 1)
         v.addLayout(flash)
         self._fill()
+        fit_dialog(self, 660)
 
     def _fill(self, select: str = ""):
         self.list.clear()
@@ -189,7 +196,6 @@ class BuildDialog(QDialog):
         self._thread: _Builder | None = None
         self.ok = False
         self.setWindowTitle("Firmware bauen")
-        self.setMinimumWidth(660)
 
         self.status = _label("Übersetze … das kann eine Minute dauern.")
         self.bar = QProgressBar()
@@ -199,7 +205,7 @@ class BuildDialog(QDialog):
         self.log = QPlainTextEdit()
         self.log.setObjectName("Log")
         self.log.setReadOnly(True)
-        self.log.setMinimumHeight(230)
+        self.log.setMinimumHeight(70)
 
         self.plain_btn = _button("Ohne Treiber aufspielen …", self._plain)
         self.cancel_btn = _button("Abbrechen", self.reject)
@@ -219,6 +225,8 @@ class BuildDialog(QDialog):
             v.addWidget(w)
         v.addLayout(buttons)
         self.next_btn.setEnabled(False)
+        fit_dialog(self, 660)
+        self.resize(self.width(), min(460, self.maximumHeight()))
 
         tools = fwbuild.find_toolchain()
         if tools is None:

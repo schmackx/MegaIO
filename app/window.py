@@ -6,10 +6,10 @@ from dataclasses import fields
 
 from PySide6.QtCore import QByteArray, QEvent, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut, QWindow
-from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QFileDialog,
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QBoxLayout, QComboBox, QFileDialog,
                                QHBoxLayout, QInputDialog, QKeySequenceEdit, QLabel, QLineEdit,
                                QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
-                               QScrollArea, QToolButton, QVBoxLayout, QWidget)
+                               QScrollArea, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget)
 
 from . import __version__, boards, drivers, i2c, logic
 from .auth import LoginDialog, NewPasswordDialog, has_password
@@ -23,7 +23,19 @@ from .logic_editor import LogicEditor
 from .logic_sync import LogicSync
 from .serial_link import FIRMWARE_VERSION, SerialLink
 from .theme import apply_theme, color, current as current_theme, make_icon
+from .ui import is_small, screen_area
 from .tiles import Board
+
+
+LONG_TEXT = Qt.ItemDataRole.UserRole + 1
+
+
+class PortDelegate(QStyledItemDelegate):
+    """In der aufgeklappten Liste steht immer die Beschreibung dabei, auch wenn das Feld schmal ist."""
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        option.text = index.data(LONG_TEXT) or option.text
 
 
 class MainWindow(QMainWindow):
@@ -33,7 +45,12 @@ class MainWindow(QMainWindow):
         self.is_admin = False  # Start immer als Benutzer, die Rolle wird nie gespeichert
         self.setWindowTitle(f"MegaIO {__version__}")
         self.setWindowIcon(make_icon())
-        self.resize(1120, 740)
+        self._compact = False  # schmale Kopfleiste: kurze Texte
+        self._icons_only = False
+        self._ready_ui = False
+        area = screen_area(self)
+        self.setMinimumSize(min(480, area.width()), min(320, area.height()))  # sonst bremst die Kopfleiste
+        self.resize(min(1120, area.width() - 20), min(740, area.height() - 50))
         self.link = SerialLink(self)
         self._fw_board: boards.BoardType | None = None  # was der verbundene Arduino meldet
         self._flashing = False
@@ -66,6 +83,7 @@ class MainWindow(QMainWindow):
         self.hint = QLabel("Bearbeitungsmodus  ·  Kachel antippen = bearbeiten  ·  ziehen = verschieben/tauschen"
                            "  ·  „+“ = neues Element  ·  fertig? Oben auf „Speichern“")
         self.hint.setObjectName("Hint")
+        self.hint.setWordWrap(True)
         hint_wrap = QWidget()
         hw = QHBoxLayout(hint_wrap)
         hw.setContentsMargins(20, 14, 20, 0)
@@ -147,6 +165,13 @@ class MainWindow(QMainWindow):
 
         if cfg.geometry:
             self.restoreGeometry(QByteArray.fromBase64(cfg.geometry.encode()))
+            if self.width() > area.width() or self.height() > area.height():  # anderer Bildschirm
+                self.resize(min(self.width(), area.width() - 20), min(self.height(), area.height() - 50))
+                self.move(area.topLeft())
+        elif is_small(area):
+            self.setWindowState(Qt.WindowState.WindowMaximized)
+        self._ready_ui = True
+        self._adapt()
         QShortcut(QKeySequence("F11"), self, activated=self._toggle_fullscreen)
         QApplication.instance().installEventFilter(self)
 
@@ -158,14 +183,23 @@ class MainWindow(QMainWindow):
         bar = QWidget()
         bar.setObjectName("TopBar")
         bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        h = QHBoxLayout(bar)
-        h.setContentsMargins(16, 12, 16, 12)
-        h.setSpacing(8)
+        self.topbar = bar
+        self.bar_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, bar)
+        self.bar_layout.setContentsMargins(16, 12, 16, 12)
+        self.bar_layout.setSpacing(8)
+        h, right = QHBoxLayout(), QHBoxLayout()
+        for row in (h, right):
+            row.setSpacing(8)
+            self.bar_layout.addLayout(row)
+        self.bar_layout.insertStretch(1, 1)
 
-        logo = QLabel("MegaIO")
+        logo = self.logo = QLabel("MegaIO")
         logo.setObjectName("Logo")
         self.port_combo = QComboBox()
-        self.port_combo.setMinimumWidth(190)
+        self.port_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.port_combo.setMinimumContentsLength(1)
+        self.port_combo.setProperty("eigene_liste", True)
+        self.port_combo.setItemDelegate(PortDelegate(self.port_combo))
         self.port_combo.setToolTip("USB-Port des Arduino")
         refresh = self.refresh_btn = QToolButton()
         refresh.setToolTip("Ports neu suchen")
@@ -185,12 +219,12 @@ class MainWindow(QMainWindow):
         h.addWidget(refresh)
         h.addWidget(self.connect_btn)
         h.addWidget(self.pill)
-        h.addStretch(1)
 
-        lab = QLabel("Profil")
+        lab = self.profile_label = QLabel("Profil")
         lab.setObjectName("Muted")
         self.profile_combo = QComboBox()
-        self.profile_combo.setMinimumWidth(130)
+        self.profile_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.profile_combo.setMinimumContentsLength(1)
         self.profile_combo.activated.connect(lambda _: self._choose_profile(self.profile_combo.currentText()))
         pbtn = self.profile_btn = QToolButton()
         pbtn.setToolTip("Profile verwalten")
@@ -210,7 +244,6 @@ class MainWindow(QMainWindow):
         self.logic_btn.setToolTip("Logik und Timer, die auf dem Arduino laufen")
         self.logic_btn.clicked.connect(self._edit_logic)
         self.edit_btn = QPushButton("Bearbeiten")
-        self.edit_btn.setMinimumWidth(118)
         self.edit_btn.setCheckable(True)
         self.edit_btn.toggled.connect(self._toggle_edit)
         self.log_btn = QPushButton("Log")
@@ -226,12 +259,60 @@ class MainWindow(QMainWindow):
         for b in (refresh, pbtn, settings, self.theme_btn):
             b.setObjectName("Icon")
 
-        for w in (lab, self.profile_combo, pbtn):
-            h.addWidget(w)
-        h.addSpacing(2)
+        right.addWidget(lab)
+        right.addWidget(self.profile_combo, 1)
+        right.addWidget(pbtn)
+        right.addSpacing(2)
         for w in (self.logic_btn, self.edit_btn, self.log_btn, settings, self.theme_btn, self.role_btn):
-            h.addWidget(w)
+            right.addWidget(w)
         return bar
+
+    def _bar_mode(self, mode: int):
+        """0 = breit, 1 = knapper, 2 = nur Symbole, 3 = zwei Zeilen."""
+        self._compact = mode > 0
+        self._icons_only = mode > 1
+        two = mode == 3
+        self.bar_layout.setDirection(QBoxLayout.Direction.TopToBottom if two else QBoxLayout.Direction.LeftToRight)
+        self.bar_layout.setStretch(1, 0 if two else 1)
+        margin = 8 if self._compact else 16
+        self.bar_layout.setContentsMargins(margin, 8 if self._compact else 12, margin, 8 if self._compact else 12)
+        self.logo.setVisible(not self._compact)
+        self.profile_label.setVisible(not self._compact)
+        self.port_combo.setMinimumWidth(105 if self._compact else 180)
+        self.profile_combo.setMinimumWidth(100 if self._compact else 130)
+        self.profile_combo.setMaximumWidth(16777215 if two else 240)
+        self.port_combo.setMaximumWidth(16777215 if two else 280)
+        self.pill.setMinimumWidth(0 if self._compact else 96)
+        self.connect_btn.setMinimumWidth(0 if self._compact else 110)
+        self._port_texts()
+        self._button_texts()
+
+    def _button_texts(self):
+        editing = self.edit_btn.isChecked()
+        for b, text, short in ((self.logic_btn, "Logik", self._icons_only),
+                               (self.edit_btn, "Speichern" if editing else "Bearbeiten", self._icons_only),
+                               (self.log_btn, "Log", self._compact),
+                               (self.role_btn, "Admin" if self.is_admin else "Benutzer", self._compact)):
+            b.setText("" if short else text)
+            b.setProperty("compact", short)
+            b.style().unpolish(b)
+            b.style().polish(b)
+
+    def _adapt(self):
+        """Kopfleiste und Protokoll an die Fenstergröße anpassen."""
+        if not self._ready_ui:
+            return
+        for mode in (0, 1, 2, 3):
+            self._bar_mode(mode)
+            self.edit_btn.setMinimumWidth(0 if self._icons_only else 112)
+            self.bar_layout.activate()
+            if self.bar_layout.totalMinimumSize().width() <= self.width():
+                break
+        self.log.setFixedHeight(max(70, min(170, self.height() // 4)))
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._adapt()
 
     def _update_icons(self):
         """Symbole der Topbar passend zum Design neu zeichnen."""
@@ -251,15 +332,15 @@ class MainWindow(QMainWindow):
 
     def _update_edit_button(self):
         on = self.edit_btn.isChecked()
-        self.edit_btn.setText("Speichern" if on else "Bearbeiten")
         self.edit_btn.setIcon(icon("haken" if on else "stift", color("on_accent" if on else "text")))
         self.edit_btn.setToolTip("Änderungen speichern und Bearbeiten beenden" if on else "Kacheln ändern")
         self.edit_btn.setObjectName("Save" if on else "")
-        self.edit_btn.style().unpolish(self.edit_btn)
-        self.edit_btn.style().polish(self.edit_btn)
+        self._button_texts()
+        QTimer.singleShot(0, self, self._adapt)
 
     def _set_pill(self, state: str, text: str):
         self.pill.setText(text)
+        QTimer.singleShot(0, self, self._adapt)  # andere Textlängen: Kopfleiste neu einteilen
         self.pill.setProperty("state", state)
         self.pill.style().unpolish(self.pill)
         self.pill.style().polish(self.pill)
@@ -302,7 +383,8 @@ class MainWindow(QMainWindow):
             self._require_admin()
 
     def _update_role(self):
-        self.role_btn.setText("Admin" if self.is_admin else "Benutzer")
+        self._button_texts()
+        QTimer.singleShot(0, self, self._adapt)
         self.role_btn.setIcon(icon("admin" if self.is_admin else "benutzer", color("text")))
         self.role_btn.setToolTip("Klicken zum Abmelden" if self.is_admin else "Klicken, um dich als Admin anzumelden")
 
@@ -349,13 +431,22 @@ class MainWindow(QMainWindow):
         self._ports = SerialLink.available_ports()
         cur = self.port_combo.currentData() or self.cfg.port
         self.port_combo.clear()
-        for name, desc in self._ports:
-            self.port_combo.addItem(f"{name}   –   {desc}" if desc else name, name)
+        for name, _ in self._ports:
+            self.port_combo.addItem(name, name)
         if not self._ports:
             self.port_combo.addItem("Kein Arduino gefunden", "")
+        self._port_texts()
         idx = self.port_combo.findData(cur)
         if idx >= 0:
             self.port_combo.setCurrentIndex(idx)
+
+    def _port_texts(self):
+        """Schmal nur der Anschluss, sonst mit Beschreibung."""
+        for i, (name, desc) in enumerate(getattr(self, "_ports", [])):
+            long = f"{name}  –  {desc}" if desc else name
+            self.port_combo.setItemText(i, name if self._compact else long)
+            self.port_combo.setItemData(i, long, LONG_TEXT)
+            self.port_combo.setItemData(i, long, Qt.ItemDataRole.ToolTipRole)
 
     def _poll_ports(self):
         if self.link.is_open or self._flashing:

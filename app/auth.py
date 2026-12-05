@@ -42,7 +42,7 @@ class _PasswordDialog(QDialog):
     def __init__(self, title: str, info: str, ok_text: str, parent=None):
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.setMinimumWidth(420)
+        self.setMinimumWidth(min(420, self.screen().availableGeometry().width() - 12))
 
         head = QLabel(title)
         head.setObjectName("DialogTitle")

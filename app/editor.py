@@ -14,6 +14,7 @@ from .config import (I2C_KINDS, INPUT_KINDS, KINDS, NO_PIN_KINDS, OUTPUT_KINDS, 
 from .logic import uses_clock
 from .icons import PICTOGRAMS, import_image, paint_symbol
 from .theme import color as theme_color
+from .ui import FitScroll, fit_dialog
 
 KIND_HELP = {
     "toggle": "Ein Klick schaltet den Ausgang ein, der nächste wieder aus. Beispiel: Licht.",
@@ -198,12 +199,16 @@ class SymbolDialog(QDialog):
         v.setContentsMargins(22, 18, 22, 18)
         v.setSpacing(12)
         v.addWidget(title)
-        v.addLayout(grid)
+        symbols = QWidget()
+        symbols.setLayout(grid)
+        grid.setContentsMargins(0, 0, 0, 0)
+        v.addWidget(FitScroll(symbols), 1)
         v.addWidget(_row(own, none))
         v.addWidget(_help("Eigene Bilder: PNG, JPG, SVG, BMP, GIF oder ICO. Am besten quadratisch mit "
                           "durchsichtigem Hintergrund."))
         v.addWidget(_row("Oder Emoji / Kurztext:", self.text, use))
         v.addWidget(_row(cancel))
+        fit_dialog(self, 440)
 
     def _take(self, symbol: str):
         self.symbol = symbol
@@ -351,7 +356,6 @@ class ControlDialog(QDialog):
         self.link = link
         heading = "Neues Element" if is_new else "Element bearbeiten"
         self.setWindowTitle(heading)
-        self.setMinimumWidth(640)
         self.c = copy.deepcopy(control)
         self.profile = profile
         self.board = boards.get(profile.board)
@@ -558,8 +562,8 @@ class ControlDialog(QDialog):
         self.f1, self.f2 = f1, f2
 
         tabs = QTabWidget()
-        tabs.addTab(page1, "Anschluss && Aussehen")
-        tabs.addTab(page2, "Verhalten")
+        tabs.addTab(FitScroll(page1), "Anschluss && Aussehen")
+        tabs.addTab(FitScroll(page2), "Verhalten")
 
         buttons = QHBoxLayout()
         if not is_new:
@@ -583,7 +587,7 @@ class ControlDialog(QDialog):
         v.setContentsMargins(22, 18, 22, 18)
         v.setSpacing(12)
         v.addWidget(title)
-        v.addWidget(tabs)
+        v.addWidget(tabs, 1)
         v.addLayout(buttons)
 
         self._fill_kinds(c.kind)
@@ -592,6 +596,7 @@ class ControlDialog(QDialog):
         self.pin.currentIndexChanged.connect(self._pin_changed)
         self.name.setFocus()
         self.name.selectAll()
+        fit_dialog(self, 640)
 
     def _users(self) -> dict[int, str]:
         """Belegte Pins. Gibt es I²C-Geräte, sind auch SDA und SCL vergeben."""
@@ -911,7 +916,6 @@ class SettingsDialog(QDialog):
         self.flash_requested = False
         self.drivers_requested = False
         self.setWindowTitle("Einstellungen")
-        self.setMinimumWidth(600)
         title = QLabel("Einstellungen")
         title.setObjectName("DialogTitle")
 
@@ -978,8 +982,9 @@ class SettingsDialog(QDialog):
         v.setContentsMargins(22, 18, 22, 18)
         v.setSpacing(12)
         v.addWidget(title)
-        v.addWidget(page)
+        v.addWidget(FitScroll(page), 1)
         v.addLayout(buttons)
+        fit_dialog(self, 600)
 
     def _flash(self):
         # Erst die Einstellungen übernehmen, danach öffnet das Hauptfenster den Aufspiel-Dialog

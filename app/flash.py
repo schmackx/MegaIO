@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPro
 
 from .boards import BoardType
 from .resources import resource
+from .ui import fit_dialog
 
 
 def find_avrdude() -> tuple[str, str] | None:
@@ -53,7 +54,6 @@ class FlashDialog(QDialog):
         self.success = False
         self._bauds: list[int] = []
         self.setWindowTitle("Firmware aufspielen")
-        self.setMinimumWidth(620)
 
         title = QLabel("Firmware aufspielen")
         title.setObjectName("DialogTitle")
@@ -75,7 +75,7 @@ class FlashDialog(QDialog):
         self.log = QPlainTextEdit()
         self.log.setObjectName("Log")
         self.log.setReadOnly(True)
-        self.log.setFixedHeight(190)
+        self.log.setMinimumHeight(60)
 
         self.close_btn = QPushButton("Schließen")
         self.close_btn.setAutoDefault(False)
@@ -94,6 +94,8 @@ class FlashDialog(QDialog):
         for w in (title, info, self.status, self.bar, self.log):
             v.addWidget(w)
         v.addLayout(buttons)
+        fit_dialog(self, 620)
+        self.resize(self.width(), min(470, self.maximumHeight()))
 
         self.proc = QProcess(self)
         self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
