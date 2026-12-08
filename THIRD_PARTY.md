@@ -11,6 +11,9 @@ Der eigene Quelltext von MegaIO steht unter der [MIT-Lizenz](LICENSE). Der Windo
 | avr-gcc | 7.3.0 (Arduino-Paket 7.3.0-atmel3.6.1-arduino7) | GNU GPL 3.0 mit GCC Runtime Library Exception | [GPL-3.0](licenses/GPL-3.0.txt), [Ausnahme](licenses/GCC-Runtime-Library-Exception-3.1.txt) | <https://github.com/arduino/toolchain-avr>, <https://gcc.gnu.org/releases.html> |
 | GNU Binutils (avr) | 2.26 | GNU GPL 3.0 | [GPL-3.0](licenses/GPL-3.0.txt) | <https://github.com/arduino/toolchain-avr>, <https://ftp.gnu.org/gnu/binutils/> |
 | avr-libc | 2.0.0 | modifizierte BSD-Lizenz | [avr-libc](licenses/avr-libc.txt) | <https://github.com/avrdudes/avr-libc> |
+| esptool (nur für die Heltec-Boards) | 5.3.0 (Paket esp32 3.3.10) | GNU GPL 2.0 oder neuer | [GPL-2.0](licenses/GPL-2.0.txt) | <https://github.com/espressif/esptool> |
+| arduino-esp32 und ESP-IDF (in den Heltec-`.bin`-Dateien) | 3.3.10 | GNU LGPL 2.1 oder neuer, Apache 2.0 | [LGPL-2.1](licenses/LGPL-2.1.txt), [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | <https://github.com/espressif/arduino-esp32>, <https://github.com/espressif/esp-idf> |
+| RadioLib (in der Heltec-V3-Firmware) | 7.7.1 | MIT | <https://github.com/jgromes/RadioLib/blob/master/LICENSE> | <https://github.com/jgromes/RadioLib> |
 | Arduino AVR Boards (Kern, Wire, SPI) | 1.8.8 | GNU LGPL 2.1 oder neuer | [LGPL-2.1](licenses/LGPL-2.1.txt) | <https://github.com/arduino/ArduinoCore-avr/tree/1.8.8> |
 
 Hinweise:

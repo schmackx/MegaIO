@@ -848,7 +848,7 @@ class LogicEditor(QMainWindow):
             return
         menu.addAction("Hier einfügen", lambda: self.paste(at))
         sub = menu.addMenu("Baustein einfügen")
-        for group in logic.GROUPS:
+        for group in self._groups():
             sub.addSection(group)
             for key, bt in logic.TYPES.items():
                 if bt.group == group:
@@ -860,6 +860,10 @@ class LogicEditor(QMainWindow):
         menu.addAction("Netzwerk löschen", lambda: self.delete_network(self.canvas.net))
 
     # ------------------------------------------------------------- palette
+    def _groups(self) -> tuple:
+        """Die Gruppe „Funk“ gibt es nur für Boards mit LoRa."""
+        return logic.GROUPS if boards.get(self.profile.board).lora else logic.GROUPS[:-1]
+
     def _build_palette(self) -> QWidget:
         box = QWidget()
         v = QVBoxLayout(box)
@@ -879,7 +883,7 @@ class LogicEditor(QMainWindow):
             b = PaletteButton(name, f"tpl:{name}", " → ".join(logic.TYPES[k].title for k in chain))
             b.clicked.connect(lambda _=False, n=name: self.add_template(n))
             v.addWidget(b)
-        for group in logic.GROUPS:
+        for group in self._groups():
             head(group)
             for key, bt in logic.TYPES.items():
                 if bt.group == group:
@@ -933,7 +937,7 @@ class LogicEditor(QMainWindow):
             return None
         nid = nid or self.canvas.net
         if at is None:
-            x = COLUMNS[logic.TYPES[kind].group]
+            x = COLUMNS.get(logic.TYPES[kind].group, 20 if kind == "lrx" else 440)  # Funk: Empfang links, Senden rechts
             column = [b for b in self.canvas.blocks_of(nid) if abs(b["x"] - x) < W]
             at = (x, snap(max((b["y"] + height(b) + 20 for b in column), default=20)))
         b = self._new(kind, nid, *at)
@@ -1335,6 +1339,31 @@ class LogicEditor(QMainWindow):
                 d.toggled.connect(lambda on, bit=1 << i: set_day(on, bit))
                 h.addWidget(d)
             form.addRow("Tage", days)
+        elif kind == "dsp":
+            row = QSpinBox()
+            row.setRange(1, 8)
+            row.setValue(int(p["row"]))
+            row.valueChanged.connect(lambda x: put("row", x))
+            form.addRow("Zeile", row)
+            for label, key in (("Text, wenn TRUE", "on"), ("Text, wenn FALSE", "off")):
+                t = QLineEdit(p[key])
+                t.setMaxLength(logic.DSP_TEXT)
+                t.textEdited.connect(lambda x, k=key: put(k, x))
+                form.addRow(label, t)
+            text("Die Zeile gehört dann der Logik: Lass sie im Display-Fenster leer. Es zählen nur Zeichen, die beide "
+                 "Displays darstellen (keine Umlaute). Ohne PC läuft die Anzeige nur beim eingebauten OLED; andere "
+                 "Displays brauchen die verbundene App.")
+        elif kind in logic.LORA_KINDS:
+            word = QLineEdit(p["word"])
+            word.setMaxLength(40)
+            word.textEdited.connect(lambda x: put("word", x))
+            form.addRow("Stichwort", word)
+            if kind == "lrx":
+                seconds("Haltezeit", "hold", 0.05)
+            text("Sender und Empfänger müssen dasselbe Stichwort haben (Groß-/Kleinschreibung egal). Gesendet wird "
+                 "nur ein Kurzzeichen des Stichworts, keine Nutzdaten. Es ist nicht geschützt – nicht für "
+                 "Sicherheitsfunktionen. Die Funkeinstellungen kommen aus dem Fenster „Funk“ und werden beim "
+                 "Übertragen der Logik auf dem Board gespeichert.")
         elif kind == "ctu":
             s = QSpinBox()
             s.setRange(1, 65535)

@@ -1,10 +1,10 @@
 /*
-  MegaIO Firmware – Arduino Mega 2560, Uno, Nano
+  MegaIO Firmware – Arduino Mega 2560, Uno, Nano und Heltec WiFi LoRa 32 V3/V4 (ESP32-S3)
   Wird von der MegaIO-Desktop-App per USB (115200 Baud) gesteuert.
   Die Pin-Belegung kommt komplett aus der App, hier ist nichts fest verdrahtet.
 
   Protokoll (eine Zeile pro Befehl, '\n' am Ende):
-    HELLO                 -> READY MEGAIO <version> <MEGA|UNO|NANO>
+    HELLO                 -> READY MEGAIO <version> <MEGA|UNO|NANO|HELTEC3|HELTEC4>
     PING                  -> PONG          (Heartbeat)
     RESET                 alle Pins freigeben (hochohmig)
     SAFE                  Failsafe sofort anwenden
@@ -40,6 +40,11 @@
     CLK                   -> CLOCK <jjjj-mm-tt> <hh:mm:ss> <gültig>  bzw. CLOCK NONE
     CLK SET <jj> <mm> <tt> <hh> <mi> <ss>
 
+  Funk (nur Heltec V3; sendet erst nach CFG, nur 868,0..868,6 MHz, <= 14 dBm, 1 % Sendezeit):
+    LORA CFG <kHz> <bw kHz> <sf> <cr 5..8> <dBm>  -> LORA OK
+    LORA LISTEN <0|1> | LORA TX <text> | LORA OFF | LORA INFO
+    Meldungen: LORA RX <rssi> <snr*10> <text>, LORA TXOK <ms>, LORA WAIT <ms>, LORA ERR <text>, LORA INFO ...
+
   Meldungen an die App:
     S <p> <0|1>   digitaler Ausgangszustand
     P <p> <v>     PWM-Wert
@@ -64,12 +69,31 @@
 #ifdef MEGAIO_DRIVERS
   #include "megaio_treiber.h"  // zusätzliche I²C-Module aus Treiberpaketen
 #endif
-#include <avr/eeprom.h>
-#include <util/crc16.h>
+#ifdef ARDUINO_ARCH_ESP32
+  // Helltec WiFi LoRa 32 (ESP32-S3): kein EEPROM und keine AVR-Header, dafür eigene Ersatzfunktionen unten
+  #include <EEPROM.h>
+  #include <SPI.h>
+#else
+  #include <avr/eeprom.h>
+  #include <util/crc16.h>
+#endif
 
-#define FW_VERSION "7"
+#define FW_VERSION "12"
 
-#if defined(ARDUINO_AVR_MEGA2560) || defined(ARDUINO_AVR_MEGA)
+#ifdef ARDUINO_ARCH_ESP32
+  #if defined(ARDUINO_HELTEC_WIFI_LORA_32_V4)
+    #define BOARD_NAME "HELTEC4"
+    #define BOARD_ID 4
+  #else
+    #define BOARD_NAME "HELTEC3"
+    #define BOARD_ID 3
+    #define MEGAIO_LORA 1  // V4 hat einen Sendeverstärker mit eigener Ansteuerung: dort bleibt Funk aus
+  #endif
+  #define LG_MAX 64
+  #ifdef MEGAIO_LORA
+    #include <RadioLib.h>
+  #endif
+#elif defined(ARDUINO_AVR_MEGA2560) || defined(ARDUINO_AVR_MEGA)
   #define BOARD_NAME "MEGA"
   #define BOARD_ID 0
   #define LG_MAX 64
@@ -84,8 +108,25 @@
 #endif
 #define READY_LINE "READY MEGAIO " FW_VERSION " " BOARD_NAME
 
+#ifdef ARDUINO_ARCH_ESP32
+// Pinnummer = GPIO-Nummer. Nur die Pins der Stiftleisten, die frei sind (Stand: Heltec-Datenblätter V3.2 / V4 Rev 1.4).
+// Gesperrt: GPIO0 (PRG, Boot), 1 (Akku), 36/37 (Vext, Akku-Schalter), 43/44 (USB-Seriell), 8..14 (LoRa),
+// 15..18/21 (OLED, Quarz), 26, 45, 46 (Strapping/Flash) und beim V4 zusätzlich 2, 7 (Funkverstärker), 19/20 (USB), 38..42 (GNSS).
+#ifdef ARDUINO_HELTEC_WIFI_LORA_32_V4
+const uint8_t USABLE[] = { 3, 4, 5, 6, 33, 34, 35, 47, 48 };
+const uint8_t ADC_PINS[] = { 3, 4, 5, 6 };
+#else
+const uint8_t USABLE[] = { 2, 3, 4, 5, 6, 7, 19, 20, 33, 34, 35, 38, 39, 40, 41, 42, 47, 48 };
+const uint8_t ADC_PINS[] = { 2, 3, 4, 5, 6, 7 };
+#endif
+const uint8_t FIRST_ANALOG = 0;  // Analogkanal = GPIO-Nummer
+const uint8_t NPINS = 49;
+bool inList(const uint8_t *list, uint8_t n, int p) { for (uint8_t i = 0; i < n; i++) if (list[i] == p) return true; return false; }
+const uint8_t PWM_MAX = 8;       // der ESP32-S3 hat 8 LEDC-Kanäle
+#else
 const uint8_t FIRST_ANALOG = A0;                        // Mega 54, Uno/Nano 14
 const uint8_t NPINS = FIRST_ANALOG + NUM_ANALOG_INPUTS;  // Mega 70, Uno 20, Nano 22
+#endif
 enum : uint8_t { M_NONE = 0, M_OUT, M_IN, M_INPU, M_AIN };
 
 uint8_t mode_[NPINS];
@@ -99,14 +140,18 @@ unsigned long pulseDur_[NPINS];
 uint8_t inRaw_[NPINS];
 uint8_t inStable_[NPINS];
 unsigned long inSince_[NPINS];
-int aLast_[NUM_ANALOG_INPUTS];
+int aLast_[NPINS - FIRST_ANALOG];
 
 unsigned long lastRx = 0;
 unsigned long timeoutMs = 0;
 unsigned long lastAnalog = 0;
 bool fsActive = false;
 
+#ifdef ARDUINO_ARCH_ESP32
+char line_[192];  // Platz für Funknachrichten
+#else
 char line_[64];
+#endif
 uint8_t len_ = 0;
 
 // Logik: Merkmale je Pin
@@ -118,10 +163,18 @@ const uint8_t VIN_COUNT = 16;
 
 void reportVin() { Serial.print(F("VM ")); Serial.println(vin); }
 
+#ifdef ARDUINO_ARCH_ESP32
+bool validPin(int p) { return p >= 2 && p < NPINS && inList(USABLE, sizeof(USABLE), p); }
+bool pwmPin(int p) { return validPin(p); }  // jeder freie GPIO kann PWM (LEDC)
+bool digitalCapable(int p) { return true; }
+bool isAnalogPin(int p) { return inList(ADC_PINS, sizeof(ADC_PINS), p); }
+#else
 bool validPin(int p) { return p >= 2 && p < NPINS; }  // 0/1 = USB-Seriell
 bool pwmPin(int p) { return digitalPinHasPWM(p); }
 // A6/A7 des Nano haben keinen digitalen Teil
 bool digitalCapable(int p) { return p < NUM_DIGITAL_PINS; }
+#define isAnalogPin(p) ((p) >= FIRST_ANALOG)
+#endif
 
 void report(const char *t, int p, int v) {
   Serial.print(t); Serial.print(' ');
@@ -163,7 +216,7 @@ const uint8_t FONT5X7[95 * 5] PROGMEM = {
   0x00,0x00,0x7F,0x00,0x00, 0x00,0x41,0x36,0x08,0x00, 0x08,0x04,0x08,0x10,0x08,
 };
 
-#if defined(ARDUINO_AVR_MEGA2560) || defined(ARDUINO_AVR_MEGA)
+#if defined(ARDUINO_AVR_MEGA2560) || defined(ARDUINO_AVR_MEGA) || defined(ARDUINO_ARCH_ESP32)
   const uint8_t MAX_DISP = 4;
 #else
   const uint8_t MAX_DISP = 2;
@@ -209,20 +262,91 @@ char shownChar(char c) {
   return isClockChar(c) ? clockChar((uint8_t)c - 0x80) : c;
 }
 
+#ifdef ARDUINO_ARCH_ESP32
+// Zustände, die der Arduino selbst anzeigt (auch ohne App): Zeichen 0x92..0x9F im Displaytext stehen für Eintrag 0..13.
+// Ein Eintrag belegt so viele Zeichen nebeneinander, wie sein längster Text hat; "DVT n art pin inv an|aus" richtet ihn ein.
+const uint8_t DV_MAX = 14, DV_LEN = 8;
+struct DVal { uint8_t kind, pin, inv; char on[DV_LEN + 1], off[DV_LEN + 1]; };  // kind 0 = frei, 1 = Pin, 2 = Software-Eingang
+DVal dval_[DV_MAX];
+uint8_t dvPrev[DV_MAX];
+
+bool isDvChar(char c) { return (uint8_t)c >= 0x92 && (uint8_t)c <= 0x9F; }
+
+// 0 = aus, 1 = an, 2 = unbekannt
+uint8_t dvState(const DVal &e) {
+  if (e.kind == 2) return ((vin >> e.pin) & 1) ^ e.inv;
+  if (e.kind != 1 || e.pin >= NPINS) return 2;
+  if (mode_[e.pin] == M_OUT) return (val_[e.pin] > 0) ^ e.inv;
+  if (mode_[e.pin] == M_IN || mode_[e.pin] == M_INPU) return (inStable_[e.pin] ? 1 : 0) ^ e.inv;
+  return 2;
+}
+
+// Zeichen von Eintrag n an der Stelle (Zeile, Spalte); idx = wievieltes Zeichen des Eintrags
+char dvChar(const char *row, uint8_t col) {
+  uint8_t n = (uint8_t)row[col] - 0x92, idx = 0;
+  while (idx < col && row[col - 1 - idx] == row[col]) idx++;
+  const DVal &e = dval_[n];
+  uint8_t st = dvState(e);
+  if (st == 2) return '-';
+  size_t w = max(strlen(e.on), strlen(e.off));
+  if (!w) return ' ';
+  const char *t = st ? e.on : e.off;
+  idx %= w;
+  return idx < strlen(t) ? t[idx] : ' ';
+}
+
+void dvalClear() { memset(dval_, 0, sizeof(dval_)); memset(dvPrev, 0, sizeof(dvPrev)); }
+
+char cellChar(const Display &d) {
+  const char *row = d.text[d.row];
+  return isDvChar(row[d.col]) ? dvChar(row, d.col) : shownChar(row[d.col]);
+}
+#endif
+
+#ifdef ARDUINO_ARCH_ESP32
+// Das eingebaute OLED hängt an einem eigenen Bus (GPIO17/18, Reset 21, Strom über Vext = GPIO36, LOW = an).
+// Es hat in der App die Adresse 127 und wird wie jedes andere Display mit "DSP 127 OLED" eingerichtet.
+const uint8_t OB_ADDR = 127, OB_SDA = 17, OB_SCL = 18, OB_RST = 21, OB_VEXT = 36;
+bool obOn = false;
+#define I2C_ACTIVE (i2cOn || obOn)
+inline TwoWire &busOf(uint8_t a) { return a == OB_ADDR ? Wire1 : Wire; }
+inline uint8_t realAddr(uint8_t a) { return a == OB_ADDR ? 0x3C : a; }
+
+bool obStart() {
+  if (obOn) return true;
+  pinMode(OB_VEXT, OUTPUT); digitalWrite(OB_VEXT, LOW);  // Strom für das OLED
+  pinMode(OB_RST, OUTPUT); digitalWrite(OB_RST, LOW); delay(20);
+  digitalWrite(OB_RST, HIGH); delay(20);
+  Wire1.begin(OB_SDA, OB_SCL);
+  Wire1.setClock(400000);
+  Wire1.setTimeOut(3);
+  obOn = true;
+  return true;
+}
+#else
+#define I2C_ACTIVE i2cOn
+#define busOf(a) Wire
+#define realAddr(a) (a)
+#endif
+
 bool i2cStart() {
   if (i2cOn) return true;
   if (mode_[SDA] != M_NONE || mode_[SCL] != M_NONE) { err(F("I2C-Pins sind belegt")); return false; }
   Wire.begin();
   Wire.setClock(100000);
+#ifdef ARDUINO_ARCH_ESP32
+  Wire.setTimeOut(3);
+#else
   Wire.setWireTimeout(3000, true);  // ein hängender Bus darf den Failsafe nicht blockieren
+#endif
   i2cOn = true;
   return true;
 }
 
 bool i2cSend(uint8_t addr, const uint8_t *data, uint8_t n) {
-  Wire.beginTransmission(addr);
-  Wire.write(data, n);
-  return Wire.endTransmission() == 0;
+  busOf(addr).beginTransmission(realAddr(addr));
+  busOf(addr).write(data, n);
+  return busOf(addr).endTransmission() == 0;
 }
 
 // ---- HD44780 am PCF8574: P0=RS P2=E P3=Licht P4..P7=Daten
@@ -366,6 +490,10 @@ void handleScroll(const char *s) {
 }
 
 void addDisplay(uint8_t addr, uint8_t type, uint8_t cols, uint8_t rows) {
+#ifdef ARDUINO_ARCH_ESP32
+  if (addr == OB_ADDR) { if (type != D_OLED || !obStart()) return; }
+  else
+#endif
   if (!i2cStart()) return;
   Display *d = findDisplay(addr);
   for (uint8_t i = 0; !d && i < MAX_DISP; i++)
@@ -428,7 +556,11 @@ bool displayStep(Display &d) {
       return true;
     }
   }
+#ifdef ARDUINO_ARCH_ESP32
+  char c = cellChar(d);
+#else
   char c = shownChar(d.text[d.row][d.col]);
+#endif
   bool ok = d.type == D_LCD ? lcdByte(d.addr, c, true) : oledChar(d.addr, d.row, d.col, c);
   if (!ok) { report("I2CERR", d.addr, 0); d.type = D_NONE; return true; }
   if (++d.col >= (d.type == D_LCD ? d.cols : DISP_COLS)) d.busy = false;
@@ -603,17 +735,26 @@ void i2cReset() {
   drvReset();
 #endif
   for (uint8_t i = 0; i < MAX_DISP; i++) disp_[i].type = D_NONE;
+#ifdef ARDUINO_ARCH_ESP32
+  dvalClear();
+#endif
   nfcState = N_OFF;
   scanAddr = 0;
   if (i2cOn) { Wire.end(); i2cOn = false; }
 }
 
 void i2cTask(unsigned long now) {
-  if (!i2cOn) return;
+  if (!I2C_ACTIVE) return;
   if (scanAddr) {
     Wire.beginTransmission(scanAddr);
     if (Wire.endTransmission() == 0) { Serial.print(F("I2C ")); Serial.println(scanAddr); }
-    if (++scanAddr > 119) { scanAddr = 0; Serial.println(F("I2C END")); }
+    if (++scanAddr > 119) {
+      scanAddr = 0;
+#ifdef ARDUINO_ARCH_ESP32
+      Serial.println(F("I2C 127"));  // das eingebaute OLED gibt es immer
+#endif
+      Serial.println(F("I2C END"));
+    }
     return;
   }
   nfcStep(now);
@@ -670,8 +811,22 @@ void handleText(const char *s) {
 }
 
 // ================================================================== Pins
+#ifdef ARDUINO_ARCH_ESP32
+// PWM belegt einen von 8 LEDC-Kanälen; pinMode() gibt ihn wieder frei und macht den Pin wieder zum normalen Ausgang
+void leavePwm(int p) { if (isPwm_[p]) pinMode(p, OUTPUT); }
+bool pwmFree(int p) {
+  if (isPwm_[p]) return true;
+  uint8_t n = 0;
+  for (int i = 2; i < NPINS; i++) if (isPwm_[i]) n++;
+  return n < PWM_MAX;
+}
+#endif
+
 void setOut(int p, uint8_t v) {
   pulseOn_[p] = false;
+#ifdef ARDUINO_ARCH_ESP32
+  leavePwm(p);
+#endif
   isPwm_[p] = false;
   digitalWrite(p, v ? HIGH : LOW);
   val_[p] = v ? 1 : 0;
@@ -680,6 +835,9 @@ void setOut(int p, uint8_t v) {
 
 void setPwm(int p, int v) {
   pulseOn_[p] = false;
+#ifdef ARDUINO_ARCH_ESP32
+  if (!pwmFree(p)) { err(F("zu viele PWM-Pins")); return; }
+#endif
   v = constrain(v, 0, 255);
   analogWrite(p, v);
   isPwm_[p] = true;
@@ -717,7 +875,13 @@ enum : uint8_t {
   B_DI = 1, B_AI, B_QS, B_CLK,
   B_AND, B_OR, B_XOR, B_SR, B_RS, B_RTRIG, B_FTRIG, B_TOG, B_CTU,
   B_TON, B_TOF, B_TP, B_BLINK,
-  B_Q, B_QSET, B_QRST, B_QPWM, B_VIN, B_LAST = B_VIN
+  B_Q, B_QSET, B_QRST, B_QPWM, B_VIN,
+#ifdef ARDUINO_ARCH_ESP32
+  // Funk empfangen / senden (nur Heltec V3, sonst ungültig), Anzeige und deren Textdaten (alle Heltec)
+  B_LRX, B_LTX, B_DSP, B_TXT, B_LAST = B_TXT
+#else
+  B_LAST = B_VIN
+#endif
 };
 
 struct LBlock { uint8_t type, flags, pin, neg, in[4]; uint32_t a, b; };  // 16 Byte, wie in app/logic.py
@@ -727,6 +891,28 @@ const uint8_t S_OUT = 1, S_PREV = 2, S_RUN = 4;
 const uint16_t EE_MAGIC = 0x4C47;
 const uint8_t EE_FORMAT = 1;
 struct LHeader { uint16_t magic; uint8_t format, board, count; uint16_t crc; };
+
+#ifdef ARDUINO_ARCH_ESP32
+// EEPROM-Ersatz: die Arduino-EEPROM-Klasse hält ein Abbild im RAM, commit() schreibt es ins Flash.
+// Die Adressen kommen als Zeiger-Zahlen (Versatz ab 0) wie beim AVR.
+bool eeDirty = false;
+void eeprom_read_block(void *dst, const void *src, size_t n) {
+  for (size_t i = 0; i < n; i++) ((uint8_t *)dst)[i] = EEPROM.read((size_t)src + i);
+}
+uint8_t eeprom_read_byte(const uint8_t *a) { return EEPROM.read((size_t)a); }
+void eeprom_update_byte(uint8_t *a, uint8_t v) {
+  if (EEPROM.read((size_t)a) != v) { EEPROM.write((size_t)a, v); eeDirty = true; }
+}
+bool eeprom_is_ready() { return true; }
+void eeFlush() { if (eeDirty) { EEPROM.commit(); eeDirty = false; } }  // Flash löschen/schreiben dauert einige 10 ms
+uint16_t _crc_xmodem_update(uint16_t crc, uint8_t data) {
+  crc ^= (uint16_t)data << 8;
+  for (uint8_t i = 0; i < 8; i++) crc = (crc & 0x8000) ? (crc << 1) ^ 0x1021 : (crc << 1);
+  return crc;
+}
+#else
+#define eeFlush()
+#endif
 #define EE_HEADER ((uint8_t *)0)
 #define EE_BLOCK(i) ((uint8_t *)(8 + (uint16_t)(i) * sizeof(LBlock)))
 
@@ -734,6 +920,14 @@ LState lstate[LG_MAX];
 uint8_t lgCount = 0;
 uint16_t lgCrc = 0;
 bool lgRunning = false, lgUsesClock = false, lgMon = false;
+#ifdef MEGAIO_LORA
+bool lgLora = false;                  // das Programm hat Funk-Bausteine
+uint32_t loraHash = 0;                // zuletzt empfangenes Stichwort ("#" + 8 Hex-Ziffern)
+bool loraHashNew = false;
+void loraLogicStart();
+void loraOff();
+bool loraPush(const char *text);
+#endif
 unsigned long lgLast = 0, lgLastReport = 0, lgLastMon = 0, lgLastClock = 0;
 uint8_t lgMonLast[(LG_MAX + 7) / 8];
 
@@ -836,20 +1030,36 @@ bool isSink(uint8_t type) { return type >= B_Q && type <= B_QPWM; }
 
 bool lgValid(const LBlock &k, uint8_t n) {
   if (k.type < B_DI || k.type > B_LAST) return false;
+#ifdef ARDUINO_ARCH_ESP32
+  if (k.type == B_TXT) return true;  // reine Textdaten, die Bytes sind beliebig
+#ifndef MEGAIO_LORA
+  if (k.type == B_LRX || k.type == B_LTX) return false;
+#endif
+#endif
   for (uint8_t j = 0; j < 4; j++)
     if (k.in[j] != 255 && k.in[j] >= n) return false;
   if (k.type == B_DI || k.type == B_QS || isSink(k.type)) {
     if (!validPin(k.pin) || !digitalCapable(k.pin)) return false;
   }
-  if (k.type == B_AI && (k.pin < FIRST_ANALOG || k.pin >= NPINS)) return false;
+  if (k.type == B_AI && (!isAnalogPin(k.pin) || k.pin >= NPINS)) return false;
   if (k.type == B_VIN && k.pin >= VIN_COUNT) return false;
   if (k.type == B_QPWM && !pwmPin(k.pin)) return false;
+#ifdef MEGAIO_LORA
+  if (k.type == B_LRX && (k.b < 50 || k.b > 3600000UL)) return false;
+#endif
+#ifdef ARDUINO_ARCH_ESP32
+  if (k.type == B_DSP && (k.flags >= DISP_ROWS || k.a + 3 >= n || k.a + 3 < k.a)) return false;  // Text an/aus: je 2 Datensätze
+#endif
   return true;
 }
 
 void lgWritePin(uint8_t p, uint8_t v, bool pwm) {
   if (isPwm_[p] == pwm && val_[p] == v) return;
   pulseOn_[p] = false;
+#ifdef ARDUINO_ARCH_ESP32
+  if (pwm && !pwmFree(p)) return;
+  if (!pwm) leavePwm(p);
+#endif
   if (pwm) analogWrite(p, v); else digitalWrite(p, v ? HIGH : LOW);
   isPwm_[p] = pwm;
   val_[p] = v;
@@ -859,6 +1069,9 @@ void lgWritePin(uint8_t p, uint8_t v, bool pwm) {
 void lgStop() {
   lgRunning = false;
   lgUsesClock = false;
+#ifdef MEGAIO_LORA
+  if (lgLora) { lgLora = false; loraOff(); }
+#endif
   for (int p = 2; p < NPINS; p++) {
     if (!lg_[p]) continue;
     lg_[p] = 0;
@@ -919,6 +1132,16 @@ void lgStart(uint8_t n) {
       }
     }
     if (k.type == B_CLK) lgUsesClock = true;
+#ifdef ARDUINO_ARCH_ESP32
+    if (k.type == B_DSP && k.pin == OB_ADDR && !findDisplay(OB_ADDR)) {  // das eingebaute OLED startet von selbst
+      addDisplay(OB_ADDR, D_OLED, DISP_COLS, DISP_ROWS);
+      Display *d = findDisplay(OB_ADDR);
+      if (d) d->keep = true;
+    }
+#endif
+#ifdef MEGAIO_LORA
+    if (k.type == B_LRX || k.type == B_LTX) lgLora = true;
+#endif
     // Software-Eingang mit "Einschalten": nach dem Start ohne PC gleich an
     if (k.type == B_VIN && ((k.flags >> 3) & 3) == 1 && !pcPresent) vin |= (uint16_t)1 << p;
   }
@@ -927,12 +1150,19 @@ void lgStart(uint8_t n) {
   if (lgUsesClock && i2cStart()) { uint8_t t[6]; bool v; rtcRead(t, &v); }
   memset(lgMonLast, 0, sizeof(lgMonLast));
   lgLast = millis();
+#ifdef MEGAIO_LORA
+  loraHashNew = false;
+  if (lgRunning && lgLora) loraLogicStart();  // gespeicherte Funk-Einstellung, sonst bleibt der Funk aus
+#endif
 }
 
 void lgScan(unsigned long now) {
   LBlock k;
   for (uint8_t i = 0; i < lgCount; i++) {
     lgBlock(i, k);
+#ifdef ARDUINO_ARCH_ESP32
+    if (k.type == B_TXT) continue;
+#endif
     LState &s = lstate[i];
     bool in[4], used[4];
     for (uint8_t j = 0; j < 4; j++) {
@@ -958,6 +1188,46 @@ void lgScan(unsigned long now) {
         break;
       case B_CLK: q = clockActive(k); break;
       case B_VIN: q = (vin >> p) & 1; break;
+#ifdef ARDUINO_ARCH_ESP32
+      case B_DSP: {  // Zeile p/flags zeigt den Text "an" (a) oder "aus" (a+2); sie gehört dann der Logik
+        q = in[0];
+        Display *d = findDisplay(p);
+        if (!d || k.flags >= d->rows) break;
+        char want[2 * (sizeof(LBlock) - 1) + 1];
+        LBlock t;
+        for (uint8_t h = 0; h < 2; h++) {
+          lgBlock(k.a + (q ? 0 : 2) + h, t);
+          memcpy(want + h * (sizeof(LBlock) - 1), (uint8_t *)&t + 1, sizeof(LBlock) - 1);
+        }
+        want[sizeof(want) - 1] = 0;
+        char row[DISP_COLS];
+        uint8_t n = 0;
+        while (n < d->cols && want[n]) { row[n] = want[n]; n++; }
+        while (n < DISP_COLS) row[n++] = ' ';
+        if (memcmp(d->text[k.flags], row, DISP_COLS)) {
+          if (scPool(*d)) scResize(*d, k.flags, 0);
+          setRow(*d, k.flags, want);
+        }
+        break;
+      }
+#endif
+#ifdef MEGAIO_LORA
+      case B_LRX:  // an, solange das Stichwort (a) vor weniger als b ms empfangen wurde
+        if (loraHashNew && loraHash == k.a) { run = true; s.t0 = now; }
+        if (run && now - s.t0 >= k.b) run = false;
+        q = run;
+        break;
+      case B_LTX:  // steigende Flanke: Stichwort senden; bei Sendepause bis zu 10 s weiter versuchen
+        if (in[0] && !prev) { run = true; s.t0 = now; }
+        prev = in[0];
+        if (run) {
+          char msg[10];
+          snprintf(msg, sizeof(msg), "#%08lX", (unsigned long)k.a);
+          if (loraPush(msg) || now - s.t0 > 10000) run = false;
+        }
+        q = run;
+        break;
+#endif
       case B_AND: {
         bool any = false, all = true;
         for (uint8_t j = 0; j < 4; j++) if (used[j]) { any = true; all = all && in[j]; }
@@ -1015,6 +1285,9 @@ void lgScan(unsigned long now) {
     }
     s.f = (q ? S_OUT : 0) | (prev ? S_PREV : 0) | (run ? S_RUN : 0);
   }
+#ifdef MEGAIO_LORA
+  loraHashNew = false;  // jedes Paket gilt nur für einen Durchlauf
+#endif
 }
 
 void lgMonitor() {
@@ -1037,6 +1310,7 @@ void lgTask(unsigned long now) {
     if (eePos < eeLen) { eeprom_update_byte(eeDst + eePos, eeBuf[eePos]); eePos++; return; }
     uint8_t job = eeJob;
     eeJob = W_NONE;
+    if (job != W_BLOCK) eeFlush();  // Blöcke bleiben im RAM-Abbild, bis der Kopf sie gültig macht
     if (job == W_CLEAR) Serial.println(F("LG OK C"));
     else if (job == W_BLOCK) { Serial.print(F("LG OK ")); Serial.println(eeArg); }
     else { lgStart(eeArg); if (lgRunning || !eeArg) Serial.println(F("LG OK E")); }
@@ -1053,6 +1327,43 @@ void lgTask(unsigned long now) {
 }
 
 // Uhr lesen, wenn die Logik oder ein Display sie braucht; Displayzeilen mit Uhrzeit neu schreiben
+#ifdef ARDUINO_ARCH_ESP32
+// Hat sich ein angezeigter Zustand geändert, werden die Zeilen mit seinem Zeichen neu geschrieben
+void dvalTask(unsigned long now) {
+  static unsigned long last = 0;
+  if (now - last < 100) return;
+  last = now;
+  for (uint8_t n = 0; n < DV_MAX; n++) {
+    if (!dval_[n].kind) continue;
+    uint8_t st = dvState(dval_[n]);
+    if (st == dvPrev[n]) continue;
+    dvPrev[n] = st;
+    for (uint8_t i = 0; i < MAX_DISP; i++) {
+      Display &d = disp_[i];
+      for (uint8_t r = 0; d.type != D_NONE && r < d.rows; r++)
+        for (uint8_t c = 0; c < d.cols; c++)
+          if (d.text[r][c] == (char)(0x92 + n)) { d.dirty |= (uint8_t)(1 << r); break; }
+    }
+  }
+}
+
+// "DVT <n> <art 1|2> <pin> <invertiert> <Text an>|<Text aus>"
+void handleDval(char *s) {
+  char *end;
+  uint8_t n = strtoul(s, &end, 10), kind = strtoul(end, &end, 10), pin = strtoul(end, &end, 10), inv = strtoul(end, &end, 10);
+  if (*end == ' ') end++;
+  if (n >= DV_MAX || kind < 1 || kind > 2 || (kind == 1 && pin >= NPINS) || (kind == 2 && pin >= 16)) { err(F("Anzeigewert")); return; }
+  char *bar = strchr(end, '|');
+  if (!bar) { err(F("Anzeigewert")); return; }
+  *bar = 0;
+  DVal &e = dval_[n];
+  e.kind = kind; e.pin = pin; e.inv = inv & 1;
+  strlcpy(e.on, end, sizeof(e.on));
+  strlcpy(e.off, bar + 1, sizeof(e.off));
+  dvPrev[n] = 3;  // zeigt beim nächsten Durchlauf sicher neu an
+}
+#endif
+
 void clockTask(unsigned long now) {
   if (now - lgLastClock < 250) return;
   lgLastClock = now;
@@ -1152,6 +1463,182 @@ void handleClock(char *s) {
   rtcSet(v);
 }
 
+// ================================================================== LoRa (nur Heltec V3, SX1262)
+// Gesendet wird erst nach "LORA CFG": nur 868,0..868,6 MHz (EU-Unterband mit 14 dBm ERP und 1 % Sendezeit).
+// Nie ohne Antenne senden – der Funkbaustein kann sonst Schaden nehmen.
+#ifdef MEGAIO_LORA
+SX1262 radio = new Module(8, 14, 12, 13);  // NSS, DIO1, RESET, BUSY
+bool loraReady = false, loraListen = false, loraTxBusy = false, loraSpi = false;
+volatile bool loraFlag = false;
+unsigned long loraTxStart = 0, loraAirUs = 0, loraBudgetAt = 0;
+float loraUsedMs = 0;  // Sendezeit der letzten Stunde (läuft mit 1 % ab)
+const float LORA_HOUR_MS = 36000;  // 1 % einer Stunde
+long loraKhz = 0;
+uint8_t loraSf = 0, loraCr = 0;
+float loraBw = 0;
+int8_t loraDbm = 0;
+
+void IRAM_ATTR loraIsr() { loraFlag = true; }
+
+// 1 % Sendezeit gerechnet über eine Stunde: Eine Sendung ist erlaubt, solange die Summe der letzten Stunde
+// unter 36 s bleibt. waitMs = so lange müsste man sonst warten.
+bool loraMayTx(unsigned long airMs, unsigned long *waitMs) {
+  unsigned long now = millis();
+  loraUsedMs -= (now - loraBudgetAt) * 0.01f;
+  if (loraUsedMs < 0) loraUsedMs = 0;
+  loraBudgetAt = now;
+  float over = loraUsedMs + airMs - LORA_HOUR_MS;
+  if (over <= 0) return true;
+  *waitMs = (unsigned long)(over * 100);
+  return false;
+}
+
+void loraErr(const __FlashStringHelper *msg) { Serial.print(F("LORA ERR ")); Serial.println(msg); }
+
+void loraRx() {  // Empfang (neu) starten
+  if (loraReady && loraListen && !loraTxBusy && radio.startReceive() != RADIOLIB_ERR_NONE) loraErr(F("Empfang"));
+}
+
+void loraOff() {
+  loraReady = loraListen = loraTxBusy = false;
+  if (loraSpi) radio.sleep();
+}
+
+void loraInfo() {
+  Serial.print(F("LORA INFO ")); Serial.print(loraReady ? 1 : 0); Serial.print(' '); Serial.print(loraListen ? 1 : 0);
+  Serial.print(' '); Serial.print(loraKhz); Serial.print(' '); Serial.print(loraBw, 0); Serial.print(' ');
+  Serial.print(loraSf); Serial.print(' '); Serial.print(loraCr); Serial.print(' '); Serial.println(loraDbm);
+}
+
+// Prüft die Werte und richtet den Funkbaustein ein (Fehler werden gemeldet, bei Erfolg wird der Empfang gestartet)
+bool loraApply(long khz, float bw, long sf, long cr, long dbm) {
+  if (khz < 868000 || khz > 868600) { loraErr(F("Band 868.0-868.6 MHz")); return false; }
+  if (dbm < -9 || dbm > 14) { loraErr(F("Leistung -9..14 dBm")); return false; }
+  if (sf < 5 || sf > 12 || cr < 5 || cr > 8 || (bw != 125 && bw != 250 && bw != 500)) { loraErr(F("Parameter")); return false; }
+  if (loraTxBusy) { loraErr(F("sendet gerade")); return false; }
+  if (!loraSpi) { SPI.begin(9, 11, 10, 8); loraSpi = true; }  // SCK, MISO, MOSI, NSS
+  // Sync-Wort privat (0x12), TCXO 1,8 V, DIO2 schaltet den Antennenschalter (wie beim Heltec V3 vorgesehen)
+  int st = radio.begin(khz / 1000.0, bw, sf, cr, RADIOLIB_SX126X_SYNC_WORD_PRIVATE, dbm, 8, 1.8);
+  if (st == RADIOLIB_ERR_NONE) st = radio.setDio2AsRfSwitch(true);
+  if (st != RADIOLIB_ERR_NONE) { loraReady = false; loraErr(F("Funkbaustein antwortet nicht")); return false; }
+  radio.setDio1Action(loraIsr);
+  loraKhz = khz; loraBw = bw; loraSf = sf; loraCr = cr; loraDbm = dbm;
+  loraReady = true;
+  loraRx();
+  return true;
+}
+
+// "CFG <kHz> <Bandbreite kHz> <SF> <CR 5..8> <dBm>"; SAVE = dieselben Werte, zusätzlich fürs Starten der Logik merken
+struct LoraCfgRec { uint8_t magic, sf, cr; int8_t dbm; uint16_t bw; uint32_t khz; };  // 10 Byte hinter den Bausteinen
+#define EE_LORA ((uint8_t *)(8 + LG_MAX * sizeof(LBlock)))
+
+void loraConfig(char *s, bool save) {
+  char *end;
+  long khz = strtol(s, &end, 10);
+  float bw = strtod(end, &end);
+  long sf = strtol(end, &end, 10), cr = strtol(end, &end, 10), dbm = strtol(end, &end, 10);
+  if (save && eeJob != W_NONE) { loraErr(F("beschaeftigt")); return; }
+  if (!loraApply(khz, bw, sf, cr, dbm)) return;
+  if (save) {
+    LoraCfgRec r = { 'L', (uint8_t)sf, (uint8_t)cr, (int8_t)dbm, (uint16_t)bw, (uint32_t)khz };
+    for (uint8_t i = 0; i < sizeof(r); i++) eeprom_update_byte(EE_LORA + i, ((uint8_t *)&r)[i]);
+    eeFlush();
+  }
+  Serial.println(F("LORA OK"));
+}
+
+// Die Logik hat Funk-Bausteine: gespeicherte Einstellung laden und empfangen (gesendet wird nur von den Bausteinen)
+void loraLogicStart() {
+  LoraCfgRec r;
+  eeprom_read_block(&r, EE_LORA, sizeof(r));
+  if (r.magic != 'L') return;
+  loraListen = true;
+  loraApply(r.khz, r.bw, r.sf, r.cr, r.dbm);
+}
+
+// Sendet aus der Logik: true = erledigt (gesendet oder aussichtslos), false = später nochmal versuchen
+bool loraPush(const char *text) {
+  if (!loraReady) return true;
+  if (loraTxBusy) return false;
+  size_t n = strlen(text);
+  loraAirUs = radio.getTimeOnAir(n);
+  unsigned long wait;
+  if (!loraMayTx(loraAirUs / 1000, &wait)) return false;
+  if (radio.startTransmit((const uint8_t *)text, n) != RADIOLIB_ERR_NONE) { loraRx(); return true; }
+  loraTxBusy = true;
+  loraTxStart = millis();
+  loraUsedMs += loraAirUs / 1000;
+  return true;
+}
+
+void loraSend(const char *text) {
+  size_t n = strlen(text);
+  if (!loraReady) { loraErr(F("nicht eingerichtet")); return; }
+  if (loraTxBusy) { loraErr(F("sendet gerade")); return; }
+  if (n == 0 || n > 120) { loraErr(F("Laenge 1..120")); return; }
+  loraAirUs = radio.getTimeOnAir(n);
+  unsigned long wait;
+  if (!loraMayTx(loraAirUs / 1000, &wait)) {
+    Serial.print(F("LORA WAIT ")); Serial.println(wait);  // Sendezeit der Stunde aufgebraucht (1 %)
+    return;
+  }
+  if (radio.startTransmit((const uint8_t *)text, n) != RADIOLIB_ERR_NONE) { loraErr(F("Senden")); loraRx(); return; }
+  loraTxBusy = true;
+  loraTxStart = millis();
+  loraUsedMs += loraAirUs / 1000;
+}
+
+void loraTask(unsigned long now) {
+  if (loraTxBusy && now - loraTxStart > 6000) { loraFlag = true; }  // hängt: aufräumen
+  if (!loraFlag) return;
+  loraFlag = false;
+  if (loraTxBusy) {
+    radio.finishTransmit();
+    loraTxBusy = false;
+    Serial.print(F("LORA TXOK ")); Serial.println(loraAirUs / 1000);
+    loraRx();
+    return;
+  }
+  if (!loraReady || !loraListen) return;
+  uint8_t buf[128];
+  size_t n = radio.getPacketLength();
+  int st = radio.readData(buf, n < sizeof(buf) ? n : sizeof(buf) - 1);
+  if (st == RADIOLIB_ERR_NONE) {
+    if (n == 9 && buf[0] == '#') {  // Stichwort für die Funk-Bausteine
+      buf[n] = 0;
+      char *e;
+      uint32_t h = strtoul((char *)buf + 1, &e, 16);
+      if (!*e) { loraHash = h; loraHashNew = true; }
+    }
+    Serial.print(F("LORA RX ")); Serial.print((int)radio.getRSSI()); Serial.print(' ');
+    Serial.print((int)(radio.getSNR() * 10)); Serial.print(' ');
+    for (size_t i = 0; i < n && i < sizeof(buf) - 1; i++) Serial.write(buf[i] < 32 ? '?' : buf[i]);
+    Serial.println();
+  }
+  loraRx();
+}
+
+// Aus, außer das Programm braucht den Funk (dann zurück zur gespeicherten Einstellung)
+void loraOffKeepLogic() {
+  loraOff();
+  if (lgRunning && lgLora) loraLogicStart();
+}
+
+void handleLora(char *s) {
+  if (!strncmp_P(s, PSTR("CFG "), 4)) loraConfig(s + 4, false);
+  else if (!strncmp_P(s, PSTR("SAVE "), 5)) loraConfig(s + 5, true);
+  else if (!strncmp_P(s, PSTR("TX "), 3)) loraSend(s + 3);
+  else if (!strncmp_P(s, PSTR("LISTEN "), 7)) {
+    loraListen = s[7] == '1';
+    if (loraListen) loraRx(); else if (loraReady && !loraTxBusy) radio.standby();
+    loraInfo();
+  }
+  else if (!strncmp_P(s, PSTR("OFF"), 3)) { loraOffKeepLogic(); loraInfo(); }
+  else if (!strncmp_P(s, PSTR("INFO"), 4)) loraInfo();
+  else loraErr(F("unbekannt"));
+}
+#endif
+
 // Pegel für "logisch AUS" eines Logik-Ausgangs
 uint8_t logicInverted(uint8_t p) {
   LBlock k;
@@ -1184,6 +1671,9 @@ void applyFailsafe() {
   }
   reportVin();
   displaysFailsafe();
+#ifdef MEGAIO_LORA
+  loraOffKeepLogic();  // ohne App nichts mehr funken – außer die gespeicherte Logik braucht den Funk
+#endif
   Serial.println(F("FAILSAFE"));
 }
 
@@ -1192,6 +1682,12 @@ void handle(char *s) {
   if (!strncmp_P(s, PSTR("SC"), 2) && (s[2] == 'R' || s[2] == 'S') && s[3] == ' ') { handleScroll(s + 2); return; }
   if (!strncmp_P(s, PSTR("LG "), 3)) { handleLogic(s + 3); return; }
   if (!strncmp_P(s, PSTR("CLK"), 3)) { handleClock(s + 3); return; }
+#ifdef ARDUINO_ARCH_ESP32
+  if (!strncmp_P(s, PSTR("DVT "), 4)) { handleDval(s + 4); return; }
+#endif
+#ifdef MEGAIO_LORA
+  if (!strncmp_P(s, PSTR("LORA "), 5)) { handleLora(s + 5); return; }
+#endif
   char *cmd = strtok(s, " ");
   if (!cmd) return;
   char *a1 = strtok(NULL, " ");
@@ -1203,6 +1699,9 @@ void handle(char *s) {
   if (!strcmp_P(cmd, PSTR("PING"))) { Serial.println(F("PONG")); return; }
   if (!strcmp_P(cmd, PSTR("HELLO"))) { Serial.println(F(READY_LINE)); return; }
   if (!strcmp_P(cmd, PSTR("RESET"))) {  // Pins der Logik bleiben, wie sie sind
+#ifdef MEGAIO_LORA
+    loraOffKeepLogic();  // Funk bleibt aus, bis die App ihn neu einrichtet (oder die Logik ihn braucht)
+#endif
     i2cReset();
     for (int i = 2; i < NPINS; i++) if (!lg_[i]) releasePin(i);
     if (lgUsesClock) i2cStart();
@@ -1263,7 +1762,7 @@ void handle(char *s) {
       return;
     }
     if (!strcmp_P(a2, PSTR("AIN"))) {
-      if (p < FIRST_ANALOG) { err(F("kein Analogpin")); return; }
+      if (!isAnalogPin(p)) { err(F("kein Analogpin")); return; }
       if (digitalCapable(p)) pinMode(p, INPUT);
       mode_[p] = M_AIN;
       aLast_[p - FIRST_ANALOG] = analogRead(p - FIRST_ANALOG);
@@ -1298,6 +1797,11 @@ void handle(char *s) {
 }
 
 void setup() {
+#ifdef ARDUINO_ARCH_ESP32
+  Serial.setRxBufferSize(1024);  // vor begin(); die App sendet Zeilen in Stößen
+  EEPROM.begin(8 + LG_MAX * sizeof(LBlock) + 16);
+  analogReadResolution(10);      // Werte 0..1023 wie beim Arduino
+#endif
   Serial.begin(115200);
   for (int p = 0; p < NPINS; p++) { mode_[p] = M_NONE; fs_[p] = -1; }
   lgBoot();  // gespeicherte Logik läuft sofort, auch ohne PC
@@ -1344,8 +1848,14 @@ void loop() {
   }
 
   clockTask(now);
+#ifdef ARDUINO_ARCH_ESP32
+  dvalTask(now);
+#endif
   scrollTask(now);
   i2cTask(now);
+#ifdef MEGAIO_LORA
+  loraTask(now);
+#endif
 #ifdef MEGAIO_DRIVERS
   if (!scanAddr) drvTask(now);
 #endif

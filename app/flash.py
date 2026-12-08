@@ -31,8 +31,29 @@ def find_avrdude() -> tuple[str, str] | None:
     return None
 
 
+def find_esptool() -> str | None:
+    """esptool: mitgeliefert, sonst aus einer vorhandenen Arduino-IDE mit ESP32-Paket."""
+    exe = "esptool.exe" if os.name == "nt" else "esptool"
+    candidates = [resource("esptool", exe)]
+    root = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Arduino15") if os.name == "nt"         else os.path.expanduser("~/.arduino15")
+    candidates += sorted(glob.glob(os.path.join(glob.escape(root), "packages", "esp32", "tools", "esptool_py", "*", exe)),
+                         reverse=True)
+    for c in candidates:
+        if os.path.isfile(c):
+            return c
+    return shutil.which("esptool") or shutil.which("esptool.py")
+
+
 def hex_path(board: BoardType) -> str:
+    if board.is_esp:
+        return resource("firmware", "esp", f"{board.key}.bin")
     return resource("firmware", "hex", f"{board.key}.hex")
+
+
+def esptool_args(board: BoardType, port: str, image: str) -> list[str]:
+    """Das fertig zusammengesetzte Abbild (Bootloader, Partitionen, Programm) kommt ab Adresse 0."""
+    return ["--chip", board.chip, "--port", port, "--baud", "460800", "--before", "default-reset",
+            "--after", "hard-reset", "write-flash", "0x0", image]
 
 
 def avrdude_args(conf: str, board: BoardType, port: str, baud: int, hexfile: str) -> list[str]:
@@ -59,9 +80,9 @@ class FlashDialog(QDialog):
         title.setObjectName("DialogTitle")
         info = QLabel(
             f"<b>{board.name}</b> an <b>{port}</b><br><br>"
-            "Das vorhandene Programm auf dem Arduino wird überschrieben. Währenddessen sind die Ausgänge "
+            "Das vorhandene Programm auf dem Board wird überschrieben. Währenddessen sind die Ausgänge "
             "kurz undefiniert – trenne vorher gefährliche Lasten (Motoren, Heizungen). "
-            "Stelle sicher, dass der Arduino-Typ stimmt, und ziehe das USB-Kabel nicht ab."
+            "Stelle sicher, dass der Board-Typ stimmt, und ziehe das USB-Kabel nicht ab."
             + (f"<br><br>{html.escape(note)}" if note else ""))
         info.setObjectName("Info")
         info.setWordWrap(True)
@@ -103,9 +124,10 @@ class FlashDialog(QDialog):
         self.proc.finished.connect(self._finished)
         self.proc.errorOccurred.connect(self._process_error)
 
-        self.tool = find_avrdude()
+        self.tool = find_esptool() if board.is_esp else find_avrdude()
         if self.tool is None:
-            self._fail("Das Programm avrdude wurde nicht gefunden.")
+            self._fail("Das Programm esptool wurde nicht gefunden." if board.is_esp
+                       else "Das Programm avrdude wurde nicht gefunden.")
             self.start_btn.setEnabled(False)
         elif not os.path.isfile(self.hexfile):
             self._fail(f"Die Firmware-Datei für {board.name} fehlt (aus dem Quellcode zuerst "
@@ -117,7 +139,7 @@ class FlashDialog(QDialog):
         return self.proc.state() != QProcess.ProcessState.NotRunning
 
     def start(self):
-        self._bauds = list(self.board.bauds)
+        self._bauds = [0] if self.board.is_esp else list(self.board.bauds)
         self.log.clear()
         self.start_btn.setEnabled(False)
         self.close_btn.setEnabled(False)
@@ -126,6 +148,10 @@ class FlashDialog(QDialog):
 
     def _attempt(self):
         baud = self._bauds.pop(0)
+        if self.board.is_esp:
+            self.status.setText("Übertrage Firmware …")
+            self.proc.start(self.tool, esptool_args(self.board, self.port, self.hexfile))
+            return
         self.status.setText(f"Übertrage Firmware ({baud} Baud) …")
         exe, conf = self.tool
         self.proc.start(exe, avrdude_args(conf, self.board, self.port, baud, self.hexfile))
@@ -148,12 +174,14 @@ class FlashDialog(QDialog):
         elif self._bauds:
             self._attempt()  # anderer Bootloader
         else:
-            self._fail("Aufspielen fehlgeschlagen. Prüfe Arduino-Typ, Port und USB-Kabel und schließe andere "
-                       "Programme, die den Port benutzen. Details stehen unten.")
+            self._fail("Aufspielen fehlgeschlagen. Prüfe Board-Typ, Port und USB-Kabel und schließe andere "
+                       "Programme, die den Port benutzen."
+                       + (" Beim Heltec hilft es, PRG gedrückt zu halten und kurz RST zu drücken."
+                          if self.board.is_esp else "") + " Details stehen unten.")
 
     def _process_error(self, err):
         if err == QProcess.ProcessError.FailedToStart:
-            self._fail(f"avrdude lässt sich nicht starten: {self.proc.errorString()}")
+            self._fail(f"{'esptool' if self.board.is_esp else 'avrdude'} lässt sich nicht starten: {self.proc.errorString()}")
 
     def _done(self):
         self.bar.setRange(0, 1)

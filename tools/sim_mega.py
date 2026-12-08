@@ -20,6 +20,9 @@ mode, val, fs, pulse = {}, {}, {}, {}
 soft = [0]  # Software-Eingänge als Bitmaske
 program, stored = {}, [0, 0]  # Logikbausteine; Anzahl und Prüfsumme (wird nicht ausgeführt)
 timeout_ms, last_rx, fs_active = 0, time.time(), False
+# MEGAIO_SIM_BOARD=HELTEC3 spielt ein Heltec V3 vor (GPIO-Pins, eingebautes OLED 127, Funk)
+BOARD = os.environ.get("MEGAIO_SIM_BOARD", "MEGA").upper()
+lora = {"on": False, "listen": False, "cfg": "0 0 0 0 0"}
 
 
 def out(s):
@@ -33,7 +36,7 @@ def handle(line):
     if cmd == "PING":
         out("PONG")
     elif cmd == "HELLO":
-        out("READY MEGAIO 7 MEGA")
+        out(f"READY MEGAIO 8 {BOARD}")
     elif cmd == "RESET":
         mode.clear(); val.clear(); fs.clear(); pulse.clear()
     elif cmd == "TIMEOUT":
@@ -58,7 +61,28 @@ def handle(line):
     elif cmd == "I2C":
         for adr in (36, 39, 60):
             out(f"I2C {adr}")
+        if BOARD.startswith("HELTEC"):
+            out("I2C 127")
         out("I2C END")
+    elif cmd == "LORA" and BOARD == "HELTEC3":  # nur ein Stellvertreter: nichts wird wirklich gefunkt
+        sub_cmd = a[1] if len(a) > 1 else ""
+        if sub_cmd in ("CFG", "SAVE") and len(a) == 7:
+            lora.update(on=True, cfg=" ".join(a[2:]))
+            out("LORA OK")
+        elif sub_cmd == "LISTEN":
+            lora["listen"] = a[2] == "1" and lora["on"]
+            out(f"LORA INFO {int(lora['on'])} {int(lora['listen'])} " + " ".join(lora["cfg"].split()))
+        elif sub_cmd == "OFF":
+            lora.update(on=False, listen=False)
+            out(f"LORA INFO 0 0 " + " ".join(lora["cfg"].split()))
+        elif sub_cmd == "TX" and lora["on"]:
+            out("LORA TXOK 41")
+            if lora["listen"]:
+                out("LORA RX -60 95 " + line.split(None, 2)[2])  # das Echo kommt als "empfangen" zurück
+        elif sub_cmd == "INFO":
+            out(f"LORA INFO {int(lora['on'])} {int(lora['listen'])} " + " ".join(lora["cfg"].split()))
+        else:
+            out("LORA ERR nicht eingerichtet")
     elif cmd in ("DSP", "TXT", "SCR", "SCS"):
         pass
     elif cmd == "DRV":  # DRV USE <nr> <id> <adr>: der Simulator kennt nur den Beispieltreiber
@@ -102,7 +126,7 @@ def failsafe():
     out("FAILSAFE")
 
 
-out("READY MEGAIO 7 MEGA")
+out(f"READY MEGAIO 8 {BOARD}")
 buf, t_in, t_a = b"", time.time(), time.time()
 while True:
     r, _, _ = select.select([master], [], [], 0.02)

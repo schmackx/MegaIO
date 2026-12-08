@@ -5,16 +5,21 @@ Die App setzt den Displaytext zusammen, der Arduino schreibt ihn nur auf das Dis
 import re
 import time
 
-from .config import OUTPUT_KINDS, SOFT_KINDS, Control, Profile
+from .config import I2C_KINDS, OUTPUT_KINDS, SOFT_KINDS, Control, Profile
 from .drivers import PACKAGE_ID
 
 # Übliche Adressen je Geräteart (die erste ist die Vorgabe)
 ADDRESSES = {"lcd": (0x27, 0x3F), "oled": (0x3C, 0x3D), "rfid": (0x24,)}
 LCD_SIZES = {"20x4": (20, 4), "16x2": (16, 2)}
 MIN_FIRMWARE = 3
+ONBOARD = 127         # so heißt das eingebaute OLED der Heltec-Boards (eigener Bus, nicht SDA/SCL)
+LORA_FIRMWARE = 8     # ab hier gibt es die ESP32-Boards und den Funk
 OFFLINE_FIRMWARE = 6  # ab hier kann ein Display ohne App weiterlaufen
 SCROLL_FIRMWARE = 7   # ab hier schiebt der Arduino Lauftexte auf LCDs selbst
 DRIVER_FIRMWARE = 7   # ab hier gibt es Treiberpakete (nur in selbst gebauter Mega-Firmware)
+DVAL_FIRMWARE = 11    # ab hier zeigt ein Heltec Zustände von Ein-/Ausgängen auch ohne App selbst an
+DVAL_MAX, DVAL_LEN = 14, 8
+DVAL_KINDS = ("toggle", "momentary", "pulse", "input", "vswitch", "vbutton")
 MODULE_SLOTS = 4      # so viele Zusatzmodule (Treiber + Adresse) kennt die Firmware
 _SCROLL_CHUNK = 18    # Zeichen je SCR-Zeile (der Empfangspuffer ist klein)
 
@@ -25,6 +30,11 @@ _DATE = "".join(chr(0x80 + i) for i in range(8, 18))    # tt.mm.jjjj
 _REPLACE = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ß": "ss",
                           "°": "'", "€": "EUR", "–": "-", "„": '"', "“": '"'})
 _PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
+
+
+def on_bus(c: Control) -> bool:
+    """Braucht das Gerät die I²C-Pins SDA/SCL des Boards? Das eingebaute OLED nicht."""
+    return c.kind in I2C_KINDS and c.address != ONBOARD
 
 
 def dims(c: Control) -> tuple[int, int]:
@@ -91,8 +101,41 @@ def _from_app(text: str) -> str:
     return "".join(chr(0x80 | ord(ch)) for ch in device_text(text))
 
 
-def expand_offline(line: str, profile: Profile, values: dict, card: str, rtc: bool) -> str:
-    """Wie expand, aber für Displays, die ohne App weiterlaufen. rtc: Die Uhr am Arduino stimmt."""
+def dval_slots(profile: Profile) -> dict[str, int]:
+    """Elemente, deren Zustand der Arduino (Heltec) selbst anzeigt: {Element-ID: Nummer}. Gilt für alle Displays,
+    die ohne App weiterlaufen. Was nicht passt (andere Art, zu langer Text, Tabelle voll), zeigt "-"."""
+    slots: dict[str, int] = {}
+    for c in profile.controls:
+        if c.kind not in ("lcd", "oled") or not c.keep_text:
+            continue
+        for line in c.lines:
+            for key in _PLACEHOLDER.findall(line):
+                o = _find(profile, key.strip().lower())
+                if (o and o.kind in DVAL_KINDS and o.id not in slots and len(slots) < DVAL_MAX
+                        and (o.slot >= 0 if o.kind in SOFT_KINDS else o.pin >= 0)
+                        and max(len(device_text(value_text(o, v))) for v in (0, 1)) <= DVAL_LEN):
+                    slots[o.id] = len(slots)
+    return slots
+
+
+def dval_commands(profile: Profile, slots: dict[str, int]) -> list[str]:
+    """Befehle DVT für die Tabelle der Anzeigewerte."""
+    by_id = {c.id: c for c in profile.controls}
+    result = []
+    for cid, n in slots.items():
+        o = by_id[cid]
+        soft = o.kind in SOFT_KINDS
+        on, off = (device_text(value_text(o, v)).replace("|", "/") for v in (1, 0))
+        result.append(f"DVT {n} {2 if soft else 1} {o.slot if soft else o.pin} {0 if soft else int(o.inverted)} "
+                      f"{on}|{off}")
+    return result
+
+
+def expand_offline(line: str, profile: Profile, values: dict, card: str, rtc: bool,
+                   slots: dict | None = None) -> str:
+    """Wie expand, aber für Displays, die ohne App weiterlaufen. rtc: Die Uhr am Arduino stimmt.
+
+    slots: siehe dval_slots; diese Zustände zeigt der Arduino selbst (Zeichen 0x92 + Nummer, so oft wie der Text lang ist)."""
     parts = _PLACEHOLDER.split(line)  # abwechselnd fester Text und Name eines Platzhalters
     result = []
     for i, part in enumerate(parts):
@@ -102,6 +145,11 @@ def expand_offline(line: str, profile: Profile, values: dict, card: str, rtc: bo
         key = part.strip().lower()
         if rtc and key in ("zeit", "datum"):
             result.append(_TIME if key == "zeit" else _DATE)
+            continue
+        o = _find(profile, key)
+        if slots and o and o.id in slots:
+            width = max(len(device_text(value_text(o, v))) for v in (0, 1))
+            result.append(chr(0x92 + slots[o.id]) * max(1, width))
             continue
         text = _value(key, profile, values, card)
         result.append(device_text("{" + part + "}") if text is None else _from_app(text))
@@ -171,7 +219,8 @@ def scroll_commands(address: int, row: int, text: str) -> list[str]:
 
 
 def render(c: Control, profile: Profile, values: dict, card: str, now: float | None = None,
-           offline: bool = False, rtc: bool = False, whole: dict | None = None) -> list[str]:
+           offline: bool = False, rtc: bool = False, whole: dict | None = None,
+           slots: dict | None = None) -> list[str]:
     """Zeilen eines Displays, wie sie gerade angezeigt werden.
 
     offline: mit den Sonderzeichen, die der Arduino auch ohne App versteht (nur zum Senden).
@@ -182,7 +231,7 @@ def render(c: Control, profile: Profile, values: dict, card: str, now: float | N
     lines = (list(c.lines) + [""] * rows)[:rows]
     result = []
     for i, line in enumerate(lines):
-        text = (expand_offline(line, profile, values, card, rtc) if offline
+        text = (expand_offline(line, profile, values, card, rtc, slots) if offline
                 else expand(line, profile, values, card))
         if whole and i in whole:
             result.append(text[:whole[i]])

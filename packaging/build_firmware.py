@@ -7,7 +7,9 @@ Anwender brauchen davon nichts.
 import glob
 import os
 import shutil
+import subprocess
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -70,6 +72,78 @@ def copy_toolchain(tools: fwbuild.Toolchain) -> fwbuild.Toolchain:
     return fwbuild.Toolchain(os.path.join(base, "gcc"), os.path.join(base, "core"))
 
 
+# Heltec-Boards: Schlüssel -> arduino-cli-Board. Die V4 hat keinen USB-Seriell-Chip, ihr "Serial" muss USB-CDC sein.
+ESP_TARGETS = {
+    "heltec3": ("esp32:esp32:heltec_wifi_lora_32_V3", "8MB", "80m"),
+    "heltec4": ("esp32:esp32:heltec_wifi_lora_32_V4:CDCOnBoot=cdc", "16MB", "80m"),
+}
+ESP_OUT = os.path.join(ROOT, "firmware", "esp")
+
+
+def find_arduino_cli() -> str:
+    """Umgebungsvariable ARDUINO_CLI, sonst PATH, sonst die der Arduino IDE 2 beiliegende."""
+    exe = "arduino-cli.exe" if os.name == "nt" else "arduino-cli"
+    hits = [os.environ.get("ARDUINO_CLI", ""), shutil.which("arduino-cli") or ""]
+    for base in (os.environ.get("ProgramFiles", ""), os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs")):
+        hits += glob.glob(os.path.join(glob.escape(base), "Arduino IDE", "resources", "app", "lib", "backend",
+                                       "resources", exe))
+    cli = next((h for h in hits if h and os.path.isfile(h)), "")
+    if not cli:
+        sys.exit("arduino-cli nicht gefunden (kommt mit der Arduino IDE 2). Pfad in ARDUINO_CLI angeben.")
+    return cli
+
+
+def esptool_exe() -> str:
+    from app import flash
+    exe = flash.find_esptool()
+    if not exe:
+        sys.exit("esptool nicht gefunden. Bitte in der Arduino IDE das Paket 'esp32' installieren.")
+    return exe
+
+
+def build_esp() -> None:
+    """Die Firmware für die Heltec-Boards übersetzen und zu einem Abbild ab Adresse 0 zusammensetzen.
+
+    Wie bei den AVR-Boards wird der Sketch als .cpp übersetzt, damit arduino-cli keine Prototypen einfügt.
+    Braucht das Paket esp32 (Core 3.x) und die Bibliothek RadioLib.
+    """
+    cli, tool = find_arduino_cli(), esptool_exe()
+    os.makedirs(ESP_OUT, exist_ok=True)
+    with open(SKETCH, encoding="utf-8") as f:
+        code = f.read()
+    for key, (fqbn, size, freq) in ESP_TARGETS.items():
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            sketch = os.path.join(tmp, "megaio_esp")
+            os.makedirs(sketch)
+            with open(os.path.join(sketch, "megaio_esp.cpp"), "w", encoding="utf-8") as f:
+                f.write("#include <Arduino.h>\n" + code)
+            open(os.path.join(sketch, "megaio_esp.ino"), "w").close()
+            out = os.path.join(tmp, "out")
+            r = subprocess.run([cli, "compile", "--fqbn", fqbn, "--build-path", out, sketch],
+                               capture_output=True, encoding="utf-8", errors="replace")
+            if r.returncode:
+                sys.exit(f"{key}: Übersetzen fehlgeschlagen\n{r.stdout}{r.stderr}")
+            target = os.path.join(ESP_OUT, f"{key}.bin")
+            parts = [("0x0", "megaio_esp.ino.bootloader.bin"), ("0x8000", "megaio_esp.ino.partitions.bin"),
+                     ("0xe000", "boot_app0.bin"), ("0x10000", "megaio_esp.ino.bin")]
+            args = [tool, "--chip", "esp32s3", "merge-bin", "-o", target, "--flash-mode", "dio", "--flash-freq", freq,
+                    "--flash-size", size]
+            for addr, name in parts:
+                args += [addr, os.path.join(out, name)]
+            r = subprocess.run(args, capture_output=True, encoding="utf-8", errors="replace")
+            if r.returncode:
+                sys.exit(f"{key}: Abbild zusammensetzen fehlgeschlagen\n{r.stdout}{r.stderr}")
+            print(f"{key}: {os.path.getsize(target) // 1024} KB -> {os.path.relpath(target, ROOT)}")
+
+
+def copy_esptool() -> None:
+    src = os.path.dirname(esptool_exe())
+    dst = os.path.join(ROOT, "build", "esptool")
+    shutil.rmtree(dst, ignore_errors=True)
+    shutil.copytree(src, dst)
+    print(f"esptool -> {os.path.relpath(dst, ROOT)}")
+
+
 def main():
     tools = fwbuild.installed_toolchain()
     if tools is None:
@@ -89,6 +163,8 @@ def main():
         probe = os.path.join(ROOT, "build", "probe.hex")
         flash, ram = fwbuild.build("mega", small, SKETCH, probe, [example], log=lambda _: None)
         print(f"Probe mit Beispieltreiber: {flash} Byte Flash, {ram} Byte RAM")
+        build_esp()
+        copy_esptool()
     except fwbuild.BuildError as e:
         sys.exit(f"{e}\n{e.output}")
 

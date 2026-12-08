@@ -49,6 +49,7 @@ Assert-LastExit "Firmware"
 
 py -m PyInstaller --noconfirm --clean --log-level WARN --windowed --onedir --name MegaIO `
     --icon "$root\build\MegaIO.ico" --add-data "$root\firmware\hex;firmware/hex" --add-data "$root\build\avrdude;avrdude" `
+    --add-data "$root\firmware\esp;firmware/esp" --add-data "$root\build\esptool;esptool" `
     --add-data "$root\firmware\MegaIO;firmware/MegaIO" --add-data "$root\examples;examples" `
     --distpath dist --workpath build --specpath build main.py
 Assert-LastExit "PyInstaller"

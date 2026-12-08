@@ -1,6 +1,6 @@
 # MegaIO – Anleitung
 
-MegaIO schaltet, dimmt und überwacht einen Arduino (Mega 2560, Uno oder Nano) vom PC aus über USB. Du legst in der App fest, was an welchem Pin hängt. Programmieren musst du nichts.
+MegaIO schaltet, dimmt und überwacht einen Arduino (Mega 2560, Uno oder Nano) oder ein Heltec WiFi LoRa 32 (V3/V4) vom PC aus über USB. Du legst in der App fest, was an welchem Pin hängt. Programmieren musst du nichts.
 
 ![Hauptfenster](bilder/haupt.png)
 
@@ -18,7 +18,8 @@ MegaIO schaltet, dimmt und überwacht einen Arduino (Mega 2560, Uno oder Nano) v
 10. Logik und Timer
 11. Software-Eingänge
 12. Treiberpakete für weitere Module
-13. Wenn etwas nicht geht
+13. Heltec WiFi LoRa 32: Funk und eingebautes OLED
+14. Wenn etwas nicht geht
 
 ## 1. Sicherheit zuerst
 
@@ -61,6 +62,7 @@ Damit der Arduino mit der App reden kann, braucht er einmal die MegaIO-Firmware.
 | Mega 2560 | D2–D53, A0–A15 | A0–A15 | D2–D13, D44–D46 |
 | Uno | D2–D13, A0–A5 | A0–A5 | D3, D5, D6, D9, D10, D11 |
 | Nano (ATmega328P) | D2–D13, A0–A5 | A0–A7 | D3, D5, D6, D9, D10, D11 |
+| Heltec WiFi LoRa 32 V3 | GPIO2–7, 19, 20, 33–35, 38–42, 47, 48 | GPIO2–7 | bis zu 8 Pins gleichzeitig |
 
 Beim Nano probiert die App beide Bootloader (neu und alt). D0 und D1 sind gesperrt, weil sie für die USB-Verbindung gebraucht werden.
 
@@ -255,7 +257,55 @@ Geht etwas schief: **Treiberpakete …** → **Ohne Treiber aufspielen** bringt 
 
 Als Vorlage dient `examples/treiber/ds3231_temperatur`. Verfügbar sind der Arduino-Kern, `Wire` und `SPI`. Werte sind ganze Zahlen von −32768 bis 32767; Nachkommastellen entstehen durch den Faktor.
 
-## 13. Wenn etwas nicht geht
+## 13. Heltec WiFi LoRa 32: Funk und eingebautes OLED
+
+Das Heltec WiFi LoRa 32 (ESP32-S3) kann alles, was die anderen Boards können, und zusätzlich funken. Gebaut und getestet ist der **V3**. Der **V4** ist nur vorbereitet („ungetestet“) und hat in MegaIO keinen Funk.
+
+**Einrichten.** In den Einstellungen als Arduino-Typ „Heltec WiFi LoRa 32 V3“ wählen und **Firmware aufspielen …** klicken. Meldet das Aufspielen keinen Kontakt, hältst du am Board **PRG** gedrückt, tippst **RST** an und lässt erst dann PRG los. Wechselst du Port oder Board-Typ, trennt die App die Verbindung selbst.
+
+**Pins.** Die Pinnummer ist die GPIO-Nummer. Die App bietet nur die freien Pins der Stiftleisten an (V3: 2–7, 19, 20, 33–35, 38–42, 47, 48). Analog geht nur auf GPIO2–7, PWM auf höchstens 8 Pins gleichzeitig. GPIO35 ist die weiße LED des Boards.
+
+**Eingebautes OLED.** Es hat die Adresse **127** und braucht keine Verkabelung. Lege ein OLED-Element mit dieser Adresse an. Wie bei jedem Display setzt du Textzeilen mit Platzhaltern wie `{zeit}`; ziehst du die Platzhalter aus der Leiste in die Zeile, geht es ohne Tippen.
+
+> Zustände von Ein- und Ausgängen und Software-Schaltern zeigt das Heltec auch ohne App selbst an (Texte bis 8 Zeichen, höchstens 14 verschiedene Elemente). Analogwerte, Dimmer und Karten zeigen dann „-“.
+
+### Funk (LoRa)
+
+Der Funk arbeitet auf 868,0–868,6 MHz mit höchstens 14 dBm. Die Firmware erlaubt 1 % Sendezeit, gerechnet über eine Stunde (höchstens 36 s Funkzeit je Stunde). Die Verantwortung für die Regeln deines Landes bleibt bei dir.
+
+> **Nie ohne Antenne senden.** Der Funkbaustein kann sonst Schaden nehmen. Deshalb sendet das Board erst nach dem Einrichten, und die App verlangt zuerst den Haken „Antenne ist angeschlossen“.
+
+1. Auf beiden Boards eine Antenne anschließen.
+2. In der Kopfleiste auf **Funk** klicken (nur bei Boards mit Funk sichtbar, nur als Admin).
+3. Haken „Antenne ist angeschlossen“ setzen, auf beiden Boards **dieselben** Werte einstellen und **Einschalten** klicken. Unter jedem Feld steht, was es bewirkt.
+4. Unten eine Nachricht tippen und **Senden** klicken. Gesendetes steht mit →, Empfangenes mit ← samt Signalstärke im Fenster. Zum Empfangen musst du nichts tun, solange der Funk an ist.
+
+Beim Schließen des Fensters, bei Failsafe und beim Trennen ist der Funk aus. Ausnahme: Hat die gespeicherte Logik Funk-Bausteine, bleibt er (nur für diese Bausteine) an.
+
+### Funk in der Logik
+
+In der Logik gibt es die Gruppe **Funk** (nur bei Boards mit Funk):
+
+| Baustein | Wirkung |
+|---|---|
+| **LoRa Senden** | Sendet bei jeder steigenden Flanke am Eingang sein Stichwort. |
+| **LoRa Empfang** | Ausgang ist TRUE, wenn das Stichwort empfangen wurde, und bleibt danach für die einstellbare Haltezeit TRUE. |
+| **Anzeige** | Schreibt eine Zeile eines Displays: bei TRUE den Text „wenn TRUE“, bei FALSE den Text „wenn FALSE“. |
+
+*Beispiel: Taster am Sender, LED und Text am Empfänger.*
+
+- **Sender:** Software-Taster „Taste“ → *Software-Eingang* → *LoRa Senden* (Stichwort `Taste1`). Dasselbe Signal kann auch eine *Anzeige* mit „Sende Taste1“ ansteuern.
+- **Empfänger:** *LoRa Empfang* (Stichwort `Taste1`, Haltezeit 2 s) → *= Zuweisung* auf die LED (GPIO35) und → *Anzeige* mit „Signal empfangen!“ / „warte auf Signal“.
+- Auf beiden Boards dieselbe Funkeinstellung. Sie kommt aus dem Funk-Fenster; mit **Für die Logik speichern** legst du sie auf dem Board ab. Beim Übertragen der Logik speichert die App sie ebenfalls und fragt nach der Antenne.
+
+Wichtig zu wissen:
+
+- Das **Stichwort** ist nicht geheim und nicht geschützt: Gesendet wird nur ein Kurzzeichen davon, und jeder, der es kennt, kann es senden. **Nicht für Sicherheitsfunktionen verwenden.** Groß-/Kleinschreibung ist egal, höchstens 40 Zeichen.
+- Die Logik funkt nach dem Einschalten von selbst, auch ohne PC.
+- Die **Anzeige** besitzt ihre Zeile: Lass sie im Display-Element leer, sonst meldet die App einen Fehler. Es zählen nur Zeichen ohne Umlaute, höchstens 21. Das eingebaute OLED startet dafür von selbst; andere Displays erst, wenn die App verbunden ist. Jede Anzeige belegt 5 der 64 Baustein-Plätze.
+- Sind zu viele Sendungen schnell hintereinander nötig, kann die Sendezeit der Stunde aufgebraucht sein. Dann wird erst wieder gesendet, wenn das Budget nachgelaufen ist.
+
+## 14. Wenn etwas nicht geht
 
 | Problem | Das hilft |
 |---|---|
@@ -267,6 +317,8 @@ Als Vorlage dient `examples/treiber/ds3231_temperatur`. Verfügbar sind der Ardu
 | Eingang flattert oder zeigt Zufallswerte | **Pull-up** einschalten oder einen Widerstand gegen GND verwenden. |
 | Display bleibt leer | **Geräte suchen**, Adresse prüfen, Kontrastregler auf der Rückseite des LCD drehen. |
 | Zeitschaltuhr schaltet nicht | DS3231 anschließen und einmal verbinden, damit die Uhr gestellt wird. |
+| Heltec: Funk geht nicht | Antenne angeschlossen? Auf beiden Boards dieselbe Frequenz, Bandbreite, Spreizfaktor und Kodierrate einstellen. Stichwort in Sender und Empfänger gleich geschrieben? Bei vielen schnellen Sendungen kann die Sendezeit der Stunde aufgebraucht sein. |
+| Heltec: Aufspielen meldet keinen Kontakt | PRG gedrückt halten, RST antippen, dann PRG loslassen, und noch einmal versuchen. Anderes USB-Kabel (Datenkabel). |
 | Altes Symbol in der Taskleiste | Verknüpfung lösen und neu anheften; Windows merkt sich Symbole zwischen. |
 
 Fehler und Wünsche kannst du auf GitHub unter **Issues** melden. Schreib dazu, welche Version und welchen Arduino du verwendest.

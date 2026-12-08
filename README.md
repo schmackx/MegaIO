@@ -11,6 +11,7 @@ MegaIO ist eine Desktop-App für Windows und Linux. Die Kacheln und die Pinbeleg
 
 - **Kacheln für alles:** Schalter, Taster, Impuls, Dimmer (PWM), digitale und analoge Eingänge, Software-Schalter
 - **Mega 2560, Uno und Nano** – die Firmware spielst du direkt aus der App auf, ohne Arduino IDE
+- **Heltec WiFi LoRa 32 V3** (ESP32-S3) – Ein-/Ausgänge, PWM, Analog, Logik, das eingebaute OLED (I²C-Adresse 0x7F) und LoRa-Funk (868,0–868,6 MHz, Knopf „Funk“). Die **V4** läuft ohne Funk und ist noch ungetestet
 - **Logik und Timer** im Funktionsplan: AND/OR/XOR, SR/RS, Flanken, TON/TOF/TP, Zähler, Zeitschaltuhr – Namen wie in Siemens / TwinCAT, mit Online-Ansicht
 - **I²C-Geräte:** LCD (2×16, 4×20), OLED, RFID-Leser PN532, Uhr DS3231, weitere Module über Treiberpakete
 - **Sicherheit:** Failsafe je Ausgang, wenn Kabel oder PC ausfallen; Benutzer- und Admin-Rolle

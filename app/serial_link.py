@@ -5,8 +5,8 @@ import time
 from PySide6.QtCore import QIODevice, QObject, Qt, QTimer, Signal
 from PySide6.QtSerialPort import QSerialPort, QSerialPortInfo
 
-FIRMWARE_VERSION = "7"  # muss zu FW_VERSION in MegaIO.ino passen
-ARDUINO_VIDS = {0x2341, 0x2A03, 0x1A86, 0x10C4, 0x0403}  # Arduino, CH340, CP210x, FTDI
+FIRMWARE_VERSION = "12"  # muss zu FW_VERSION in MegaIO.ino passen
+ARDUINO_VIDS = {0x2341, 0x2A03, 0x1A86, 0x10C4, 0x0403, 0x303A}  # Arduino, CH340, CP210x, FTDI, Espressif
 
 
 class SerialLink(QObject):
@@ -35,6 +35,8 @@ class SerialLink(QObject):
     soft_state = Signal(int)  # Software-Eingänge als Bitmaske
     driver_status = Signal(int, bool)  # Nummer des Zusatzmoduls, Treiber läuft
     driver_value = Signal(int, int, object)  # Nummer, Messwert, Rohwert oder None (nicht lesbar)
+    lora_rx = Signal(int, int, str)  # RSSI in dBm, SNR in Zehntel dB, Text
+    lora_event = Signal(str, str)  # OK, ERR, WAIT, TXOK, INFO und der Rest der Zeile
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -240,6 +242,12 @@ class SerialLink(QObject):
                     self.clock.emit("", "", False)
                 else:
                     self.clock.emit(parts[1], parts[2], parts[3] == "1")
+            elif cmd == "LORA":
+                if parts[1] == "RX":
+                    r = s.split(None, 4)
+                    self.lora_rx.emit(int(r[2]), int(r[3]), r[4] if len(r) > 4 else "")
+                else:
+                    self.lora_event.emit(parts[1], s.split(None, 2)[2] if len(parts) > 2 else "")
             elif cmd == "FAILSAFE":
                 self.failsafe.emit()
             elif cmd == "ERR":

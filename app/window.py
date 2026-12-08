@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QBoxLayout, QComb
                                QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
                                QScrollArea, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget)
 
-from . import __version__, boards, drivers, i2c, logic
+from . import __version__, boards, drivers, i2c, logic, lora_dialog
 from .auth import LoginDialog, NewPasswordDialog, has_password
 from .config import (I2C_KINDS, NO_PIN_KINDS, OUTPUT_KINDS, SOFT_KINDS, AppConfig, Control, Profile,
                      new_id)
@@ -20,6 +20,7 @@ from .editor import ControlDialog, SettingsDialog
 from .flash import FlashDialog
 from .icons import export_images, icon, import_images
 from .logic_editor import LogicEditor
+from .lora_dialog import LoraDialog
 from .logic_sync import LogicSync
 from .serial_link import FIRMWARE_VERSION, SerialLink
 from .theme import apply_theme, color, current as current_theme, make_icon
@@ -58,6 +59,7 @@ class MainWindow(QMainWindow):
         self._logic_ok = False  # Firmware kann Logik
         self._fw_version = 0
         self._program = logic.Program()  # Logik des aktiven Profils
+        self._dval_sent: list = []
         self._on_device = False  # genau dieses Programm läuft auf dem Arduino
         self._clock_wanted = False
         self._rtc_ok = False  # die Uhr am Arduino stimmt, Displays dürfen sie selbst anzeigen
@@ -208,6 +210,7 @@ class MainWindow(QMainWindow):
         self.connect_btn.setObjectName("Primary")
         self.connect_btn.setMinimumWidth(110)
         self.connect_btn.clicked.connect(self._toggle_connect)
+        self.port_combo.activated.connect(self._port_chosen)
         self.pill = QLabel()
         self.pill.setObjectName("Pill")
         self.pill.setMinimumWidth(96)
@@ -243,6 +246,9 @@ class MainWindow(QMainWindow):
         self.logic_btn = QPushButton("Logik")
         self.logic_btn.setToolTip("Logik und Timer, die auf dem Arduino laufen")
         self.logic_btn.clicked.connect(self._edit_logic)
+        self.lora_btn = QPushButton("Funk")
+        self.lora_btn.setToolTip("LoRa-Funk des Heltec-Boards")
+        self.lora_btn.clicked.connect(self._open_lora)
         self.edit_btn = QPushButton("Bearbeiten")
         self.edit_btn.setCheckable(True)
         self.edit_btn.toggled.connect(self._toggle_edit)
@@ -263,7 +269,7 @@ class MainWindow(QMainWindow):
         right.addWidget(self.profile_combo, 1)
         right.addWidget(pbtn)
         right.addSpacing(2)
-        for w in (self.logic_btn, self.edit_btn, self.log_btn, settings, self.theme_btn, self.role_btn):
+        for w in (self.logic_btn, self.lora_btn, self.edit_btn, self.log_btn, settings, self.theme_btn, self.role_btn):
             right.addWidget(w)
         return bar
 
@@ -289,7 +295,9 @@ class MainWindow(QMainWindow):
 
     def _button_texts(self):
         editing = self.edit_btn.isChecked()
+        self.lora_btn.setVisible(boards.get(self.profile.board).lora)
         for b, text, short in ((self.logic_btn, "Logik", self._icons_only),
+                               (self.lora_btn, "Funk", False),
                                (self.edit_btn, "Speichern" if editing else "Bearbeiten", self._icons_only),
                                (self.log_btn, "Log", self._compact),
                                (self.role_btn, "Admin" if self.is_admin else "Benutzer", self._compact)):
@@ -471,6 +479,11 @@ class MainWindow(QMainWindow):
         else:
             self._connect()
 
+    def _port_chosen(self, _index: int):
+        """Anderen Port gewählt: die alte Verbindung wird getrennt, verbunden wird neu."""
+        if self.link.is_open and self.port_combo.currentData() != self.link.port.portName():
+            self._disconnect("Anderer Port gewählt – getrennt. Zum Verbinden „Verbinden“ klicken.")
+
     def _disconnect(self, reason: str):
         """Sauber trennen: Displays vorher so beschreiben, wie sie ohne App stehen bleiben sollen."""
         if self.link.is_ready and self._i2c_ok:
@@ -650,14 +663,23 @@ class MainWindow(QMainWindow):
                 continue
             self._send_display(c)
 
+    def _dval_slots(self) -> dict:
+        return i2c.dval_slots(self.profile) if self._fw_version >= i2c.DVAL_FIRMWARE else {}
+
     def _keeps(self, c: Control) -> bool:
         return c.keep_text and self._fw_version >= i2c.OFFLINE_FIRMWARE
 
     def _send_display(self, c: Control, now: float | None = None):
         """Geänderte Zeilen eines Displays senden."""
         moving = i2c.device_scroll_rows(c, self.profile) if self._fw_version >= i2c.SCROLL_FIRMWARE else {}
+        slots = self._dval_slots()
         rows = i2c.render(c, self.profile, self.board.values, self.board.last_card, now,
-                          offline=self._keeps(c), rtc=self._rtc_ok, whole=moving)
+                          offline=self._keeps(c), rtc=self._rtc_ok, whole=moving, slots=slots)
+        table = i2c.dval_commands(self.profile, slots)
+        if table != self._dval_sent:  # Tabelle der selbst angezeigten Zustände (nur Heltec)
+            self._dval_sent = table
+            for line in table:
+                self.link.send(line)
         if moving and self._shown.get((c.address, "ms")) != c.scroll_ms:
             self._shown[(c.address, "ms")] = c.scroll_ms
             self.link.send(f"SCS {c.address} {c.scroll_ms}")
@@ -755,6 +777,7 @@ class MainWindow(QMainWindow):
             if c.kind == "module":
                 self.board.values.pop(c.id, None)
         self.link.send("RESET")
+        self._dval_sent = []  # RESET leert die Tabelle der Anzeigewerte
         self.link.send(f"TIMEOUT {self.cfg.timeout_ms}")
         for c in self.profile.controls:
             self._configure_control(c)
@@ -792,9 +815,15 @@ class MainWindow(QMainWindow):
 
     def _replace_logic(self):
         program = self._program
+        if program.uses_lora and not self._antenna_ok():
+            self.link.close("Getrennt – ohne Antenne wird keine Funk-Logik übertragen", safe=True)
+            return
 
         def cleared():
             self._apply_config()
+            if program.uses_lora:  # die Funk-Einstellung muss auf dem Board stehen, bevor die Logik startet
+                s = lora_dialog.settings(self.profile)
+                self.link.send(f"LORA SAVE {s['khz']} {s['bw']} {s['sf']} {s['cr']} {s['dbm']}")
             if len(program):
                 self.sync.upload(program, uploaded)
             else:
@@ -806,6 +835,18 @@ class MainWindow(QMainWindow):
             self._logic_ready()
 
         self.sync.clear(cleared)
+
+    def _antenna_ok(self) -> bool:
+        """Die Logik funkt von selbst, auch ohne PC: vorher bestätigen lassen, dass eine Antenne dran ist."""
+        self._release_held()
+        s = lora_dialog.settings(self.profile)
+        answer = QMessageBox.question(
+            self, "Funk in der Logik",
+            "Die Logik dieses Profils nutzt Funk und sendet danach von selbst, auch ohne PC.\n\n"
+            f"Funkeinstellung: {s['khz'] / 1000:.3f} MHz, {s['bw']} kHz, SF {s['sf']}, 4/{s['cr']}, {s['dbm']} dBm "
+            "(zu ändern im Fenster „Funk“).\n\nIst am Board eine passende Antenne angeschlossen?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+        return answer == QMessageBox.StandardButton.Yes and self.link.is_ready
 
     def _logic_ready(self):
         self._on_device = True
@@ -847,6 +888,16 @@ class MainWindow(QMainWindow):
         if not valid or off is None or off > (2 if self._display_clock_used() else 30):
             self._set_clock()  # auch nach Sommer-/Winterzeit
             self.statusBar().showMessage("Uhr am Arduino wurde nach dem PC gestellt", 6000)
+
+    def _open_lora(self):
+        if not self._require_admin():
+            return
+        if self._fw_board is None or self._fw_board.key != self.profile.board or not self._fw_board.lora:
+            QMessageBox.information(self, "Funk", "Verbinde zuerst das Heltec WiFi LoRa 32 V3 (Profil und Board "
+                                    "müssen übereinstimmen).")
+            return
+        dlg = LoraDialog(self.link, self.profile, self._schedule_save, self)
+        dlg.exec()
 
     def _edit_logic(self):
         if self._logic_editor:
@@ -1043,7 +1094,7 @@ class MainWindow(QMainWindow):
         pin = next((p for p in preferred if p not in used),
                    next((p for p in board.digital_pins if p not in used), 2))
         c = Control(new_id(), "Neues Element", "toggle", pin, row, col)
-        if any(o.kind in I2C_KINDS for o in self.profile.controls):
+        if any(i2c.on_bus(o) for o in self.profile.controls):
             used |= {board.sda, board.scl}
             c.pin = next((p for p in preferred if p not in used), c.pin)
         dlg = ControlDialog(c, self.profile, self, is_new=True, link=self.link)
@@ -1079,7 +1130,9 @@ class MainWindow(QMainWindow):
         self.board.tile_h = self.cfg.tile_height
         board_changed = self._change_board(dlg.board.currentData())
         self.board.rebuild()
-        if self.link.is_ready:
+        if self.link.is_open and board_changed:
+            self._disconnect("Arduino-Typ geändert – getrennt. Zum Verbinden „Verbinden“ klicken.")
+        elif self.link.is_ready:
             if board_changed:
                 self._configure_all()
             else:
@@ -1098,7 +1151,7 @@ class MainWindow(QMainWindow):
         old, new = boards.get(self.profile.board), boards.get(key)
         if old.key == new.key:
             return False
-        bus = {new.sda, new.scl} if any(c.kind in I2C_KINDS for c in self.profile.controls) else set()
+        bus = {new.sda, new.scl} if any(i2c.on_bus(c) for c in self.profile.controls) else set()
         moved = {}
         for c in self.profile.controls:
             if c.kind in NO_PIN_KINDS:
@@ -1120,6 +1173,7 @@ class MainWindow(QMainWindow):
         for c in self.profile.controls:
             c.pin = moved[c.id]
         self.profile.board = new.key
+        self._button_texts()
         return True
 
     # ============================================================ firmware
@@ -1175,6 +1229,7 @@ class MainWindow(QMainWindow):
         self._release_held()
         self.cfg.active = name
         self.board.set_profile(self.profile)
+        self._button_texts()
         self._refresh_profiles()
         self._configure_all()
         self._schedule_save()

@@ -1,7 +1,7 @@
 import copy
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QPixmap
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QDrag, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog,
                                QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout,
                                QKeySequenceEdit, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
@@ -254,6 +254,43 @@ class SymbolButton(QPushButton):
             self.setText("Wählen …")
 
 
+class Chip(QPushButton):
+    """Platzhalter zum Ziehen in eine Displayzeile (oder anklicken: kommt in die zuletzt benutzte Zeile)."""
+
+    inserted = Signal(str)
+
+    def __init__(self, label: str, token: str, tip: str):
+        super().__init__(label)
+        self.token = token
+        self.setAutoDefault(False)
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.setToolTip(f"{tip}\nIn eine Zeile ziehen oder anklicken. Eingefügt wird {token}")
+        self._press: QPoint | None = None
+
+    def mousePressEvent(self, ev):
+        self._press = ev.position().toPoint()
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev):
+        if self._press is not None and (ev.position().toPoint() - self._press).manhattanLength() > 8:
+            self._press = None
+            self.setDown(False)
+            mime = QMimeData()
+            mime.setText(self.token)
+            drag = QDrag(self)
+            drag.setMimeData(mime)
+            drag.setPixmap(self.grab())
+            drag.exec(Qt.DropAction.CopyAction)
+            return
+        super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        if self._press is not None:  # nicht gezogen = angeklickt
+            self.inserted.emit(self.token)
+        self._press = None
+        super().mouseReleaseEvent(ev)
+
+
 class DisplayLines(QWidget):
     """Eine Eingabezeile je Displayzeile mit Längenprüfung und Lauftext."""
 
@@ -267,6 +304,22 @@ class DisplayLines(QWidget):
         v.setSpacing(3)
         examples = ("MegaIO", "Uhrzeit {zeit}", "Lampe: {Lampe}")
         self.entries = []
+        self._last = None  # zuletzt benutzte Eingabezeile
+        chips = QWidget()
+        flow = QHBoxLayout(chips)
+        flow.setContentsMargins(0, 0, 0, 4)
+        flow.setSpacing(6)
+        items = [("Uhrzeit", "{zeit}", "Uhrzeit der Uhr am Arduino (DS3231)"),
+                 ("Datum", "{datum}", "Datum der Uhr am Arduino (DS3231)"),
+                 ("Karte", "{karte}", "Zuletzt gelesene RFID-Karte")]
+        items += [(o.name, "{" + o.name + "}", "Zustand dieses Elements") for o in profile.controls
+                  if (o.kind not in I2C_KINDS or o.kind == "module") and o.id != c.id]
+        for label, token, tip in items:
+            chip = Chip(label, token, tip)
+            chip.inserted.connect(self._insert)
+            flow.addWidget(chip)
+        flow.addStretch(1)
+        v.addWidget(chips)
         for i in range(8):
             box = QWidget()
             h = QHBoxLayout(box)
@@ -280,6 +333,7 @@ class DisplayLines(QWidget):
             run = QCheckBox("Lauftext")
             run.setChecked(i < len(c.scroll) and bool(c.scroll[i]))
             text.textChanged.connect(self.check)
+            text.installEventFilter(self)
             run.toggled.connect(self.check)
             for w in (text, count, run):
                 h.addWidget(w)
@@ -296,6 +350,17 @@ class DisplayLines(QWidget):
         self.warning.setObjectName("Error")
         self.warning.setWordWrap(True)
         v.addWidget(self.warning)
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Type.FocusIn and isinstance(obj, QLineEdit):
+            self._last = obj
+        return super().eventFilter(obj, ev)
+
+    def _insert(self, token: str):
+        visible = [e[1] for e in self.entries[:self.rows]]
+        target = self._last if self._last in visible else next((t for t in visible if not t.text()), visible[0])
+        target.insert(token)
+        target.setFocus()
 
     def set_display(self, kind: str, lcd_size: str):
         self.kind, self.lcd_size = kind, lcd_size
@@ -602,7 +667,7 @@ class ControlDialog(QDialog):
         """Belegte Pins. Gibt es I²C-Geräte, sind auch SDA und SCL vergeben."""
         others = [o for o in self.profile.controls if o.id != self.orig_id]
         users = {o.pin: o.name for o in others if o.kind not in NO_PIN_KINDS}
-        if any(o.kind in I2C_KINDS for o in others) or uses_clock(self.profile):
+        if any(i2c.on_bus(o) for o in others) or uses_clock(self.profile):
             users.setdefault(self.board.sda, "I²C-Bus")
             users.setdefault(self.board.scl, "I²C-Bus")
         return users
@@ -709,7 +774,7 @@ class ControlDialog(QDialog):
             if kind == "module":
                 self._driver_changed()
             else:
-                usual = i2c.ADDRESSES[kind]
+                usual = i2c.ADDRESSES[kind] + ((i2c.ONBOARD,) if kind == "oled" and self.board.onboard_oled else ())
                 keep = self.c.address if kind == self.c.kind and self.c.address else usual[0]
                 self.address.clear()
                 self.address.addItems([f"0x{a:02X}" for a in usual])
@@ -828,8 +893,10 @@ class ControlDialog(QDialog):
                 address = int(self.address.currentText().strip(), 0)
             except ValueError:
                 address = 0
-            if not 8 <= address <= 119:
-                QMessageBox.warning(self, "Adresse ungültig", "Bitte eine Adresse wie 0x27 eingeben.")
+            onboard = kind == "oled" and address == i2c.ONBOARD and self.board.onboard_oled
+            if not (8 <= address <= 119 or onboard):
+                QMessageBox.warning(self, "Adresse ungültig", "Bitte eine Adresse wie 0x27 eingeben "
+                                    "(0x7F = eingebautes OLED der Heltec-Boards).")
                 return
             others = [o for o in self.profile.controls if o.id != self.orig_id]
             driver = self.driver.currentData() if kind == "module" else ""
@@ -848,8 +915,8 @@ class ControlDialog(QDialog):
             # mehrere Messwerte desselben Moduls teilen sich die Adresse
             twin = next((o.name for o in others if o.kind in I2C_KINDS and o.address == address
                          and not (driver and o.kind == "module" and o.driver == driver)), None)
-            blocker = next((o.name for o in others if o.kind not in NO_PIN_KINDS
-                            and o.pin in (self.board.sda, self.board.scl)), None)
+            blocker = None if onboard else next((o.name for o in others if o.kind not in NO_PIN_KINDS
+                                                 and o.pin in (self.board.sda, self.board.scl)), None)
             if twin or blocker:
                 QMessageBox.warning(self, "Nicht möglich",
                                     f"Die Adresse benutzt schon „{twin}“." if twin else

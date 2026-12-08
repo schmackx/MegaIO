@@ -106,10 +106,12 @@ class Profile:
     board: str = "mega"  # Schlüssel aus boards.BOARDS
     logic: list = field(default_factory=list)  # Bausteine der Logik, siehe logic.py
     networks: list = field(default_factory=list)  # Netzwerke, in die die Bausteine einsortiert sind
+    lora: dict = field(default_factory=dict)  # Funkeinstellungen der Heltec-Boards, siehe lora_dialog.py
 
     def to_dict(self) -> dict:
         return {"name": self.name, "columns": self.columns, "board": self.board,
-                "controls": [asdict(c) for c in self.controls], "logic": self.logic, "networks": self.networks}
+                "controls": [asdict(c) for c in self.controls], "logic": self.logic, "networks": self.networks,
+                "lora": self.lora}
 
     @staticmethod
     def from_dict(d: dict) -> "Profile":
@@ -119,6 +121,7 @@ class Profile:
                        columns=min(max(int(d.get("columns", 4)), 1), 12),
                        logic=blocks,
                        board=str(d.get("board", "mega")),
+                       lora=d["lora"] if isinstance(d.get("lora"), dict) else {},
                        controls=[Control.from_dict(c) for c in d.get("controls", [])])
 
 

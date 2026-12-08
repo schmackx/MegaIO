@@ -12,7 +12,7 @@ import binascii
 import struct
 from dataclasses import dataclass, field
 
-from . import boards
+from . import boards, i2c
 from .config import I2C_KINDS, SOFT_KINDS, SOFT_SLOTS, Profile, new_id
 
 MIN_FIRMWARE = 4
@@ -21,7 +21,8 @@ NO_INPUT = 255
 DAY_NAMES = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
 _RECORD = struct.Struct("<BBBB4BII")
 
-GROUPS = ("Eingänge", "Bitverknüpfung", "Flipflops / Flanken", "Zeiten / Zähler", "Zuweisungen")
+GROUPS = ("Eingänge", "Bitverknüpfung", "Flipflops / Flanken", "Zeiten / Zähler", "Zuweisungen", "Funk")
+LORA_KINDS = ("lrx", "ltx")  # Funk-Bausteine: nur für Boards mit LoRa (Heltec V3)
 
 
 @dataclass(frozen=True)
@@ -114,8 +115,24 @@ TYPES: dict[str, BlockType] = {
                       "Schreibt einen Merker (wie eine BOOL-Variable), den andere Netzwerke mit „Merker lesen“ "
                       "verwenden. Jeder Merker darf nur einmal geschrieben werden. Merker kosten keinen Platz.",
                       params={"name": "M1"}),
+    "lrx": BlockType(23, "LoRa Empfang", "Stichwort per Funk empfangen", "Funk", (), True,
+                     "Liefert TRUE, wenn dieses Board das Stichwort per Funk empfangen hat, und bleibt danach für die "
+                     "Haltezeit TRUE (Funktaster, Alarmmeldung eines anderen Boards). Das Stichwort ist nicht "
+                     "geheim und nicht geschützt: Jeder, der es kennt, kann es senden. Nicht für Sicherheitsfunktionen "
+                     "verwenden.", params={"word": "Alarm", "hold": 2.0}),
+    "ltx": BlockType(24, "LoRa Senden", "Stichwort per Funk senden", "Funk", ("",), False,
+                     "Sendet bei jeder steigenden Flanke am Eingang das Stichwort per Funk. Die Sendezeit ist auf 1 % "
+                     "begrenzt; kommt die Flanke zu früh, wird bis zu 10 s weiter versucht. Eine Antenne muss "
+                     "angeschlossen sein.", params={"word": "Alarm"}),
+    "dsp": BlockType(25, "Anzeige", "Displayzeile umschalten", "Zuweisungen", ("",), False,
+                     "Schreibt eine Zeile eines Displays: bei TRUE den Text „wenn TRUE“, bei FALSE den Text „wenn "
+                     "FALSE“ (leer = Zeile leer). Die Zeile gehört dann der Logik; sie muss im Display-Fenster leer "
+                     "sein. Nur Heltec. Das eingebaute OLED startet dafür von selbst, andere Displays erst, wenn die "
+                     "App verbunden ist.", ("lcd", "oled"), {"row": 1, "on": "Taste gedrueckt", "off": ""}),
 }
-PWM_CODE = 21  # "out" auf einem Dimmer
+PWM_CODE = 21
+TEXT_CODE = 26  # Textdaten zu "Anzeige": am Ende der Datensätze, je Text 2 Stück (2 x 15 Byte)
+DSP_TEXT = 21  # "out" auf einem Dimmer
 SINKS = ("out", "set", "reset")
 MERKER = ("mget", "mset")
 
@@ -142,6 +159,7 @@ class Program:
     roles: dict = field(default_factory=dict)    # Element-ID -> "input" | "assign" | "setreset"
     aliases: dict = field(default_factory=dict)  # Merker-Baustein -> (Nummer des Datensatzes, negiert)
     uses_clock: bool = False
+    uses_lora: bool = False
     needs: int = MIN_FIRMWARE                    # nötige Firmware-Version
 
     @property
@@ -153,7 +171,7 @@ class Program:
 
 
 def max_blocks(board: str) -> int:
-    return 64 if board == "mega" else 20
+    return 20 if board in ("uno", "nano") else 64
 
 
 def new_block(kind: str, x: int, y: int, ref: str = "", net: str = "") -> dict:
@@ -252,6 +270,14 @@ def _raw(value: float, c) -> int:
     return min(1023, max(0, round((value - c.scale_min) / span * 1023)))
 
 
+def lora_hash(word: str) -> int:
+    """32-Bit-FNV-1a des Stichworts (ohne Leerzeichen am Rand, Groß-/Kleinschreibung egal)."""
+    h = 0x811C9DC5
+    for byte in str(word).strip().casefold().encode("utf-8"):
+        h = ((h ^ byte) * 0x01000193) & 0xFFFFFFFF
+    return h
+
+
 def merker_name(b: dict) -> str:
     return str(b["p"].get("name", "")).strip()
 
@@ -338,6 +364,7 @@ def compile_logic(profile: Profile, blocks: list | None = None, networks: list |
     prog = Program(order=[b["id"] for b in ordered])
     prog.aliases = {bid: (index[src], neg) for bid, (src, neg) in aliases.items()}
     sinks: dict[str, set] = {}
+    texts: list = []  # (Nummer des Anzeige-Datensatzes, Text TRUE, Text FALSE)
 
     for b in ordered:
         kind, bt, p = b["t"], TYPES[b["t"]], b["p"]
@@ -352,7 +379,7 @@ def compile_logic(profile: Profile, blocks: list | None = None, networks: list |
             if c.kind in SOFT_KINDS:
                 if not 0 <= c.slot < SOFT_SLOTS:
                     raise LogicError(f"„{name}“: Öffne „{c.name}“ im Hauptfenster und speichere es neu.", b["id"])
-            elif c.pin not in board.allowed_pins(c.kind):
+            elif c.kind not in I2C_KINDS and c.pin not in board.allowed_pins(c.kind):
                 raise LogicError(f"„{name}“: „{c.name}“ hat keinen passenden Pin.", b["id"])
 
         links = [NO_INPUT] * MAX_INPUTS
@@ -363,7 +390,7 @@ def compile_logic(profile: Profile, blocks: list | None = None, networks: list |
                 negate |= (1 if link[1] else 0) << i
         if bt.inputs and all(link == NO_INPUT for link in links):
             raise LogicError(f"„{name}“ hat keinen angeschlossenen Eingang.", b["id"])
-        if kind in ("ton", "tof", "tp", "blink", "rtrig", "ftrig", "out", "set", "reset") and links[0] == NO_INPUT:
+        if kind in ("ton", "tof", "tp", "blink", "rtrig", "ftrig", "out", "set", "reset", "ltx", "dsp")                 and links[0] == NO_INPUT:
             raise LogicError(f"„{name}“: Der Eingang ist nicht angeschlossen.", b["id"])
         if kind == "toggle" and links[2] != NO_INPUT:
             prog.needs = max(prog.needs, 5)  # der S-Eingang kam mit Firmware 5
@@ -398,6 +425,33 @@ def compile_logic(profile: Profile, blocks: list | None = None, networks: list |
                 if not flags:
                     raise LogicError("„Zeitschaltuhr“: Es ist kein Wochentag gewählt.", b["id"])
                 prog.uses_clock = True
+            elif kind == "dsp":
+                if not board.is_esp:
+                    raise LogicError(f"„{name}“: Gibt es nur für die Heltec-Boards.", b["id"])
+                row = int(p["row"])
+                if not 1 <= row <= 8:
+                    raise LogicError(f"„{name}“: Die Zeile muss 1 bis 8 sein.", b["id"])
+                if row - 1 < len(c.lines) and str(c.lines[row - 1]).strip():
+                    raise LogicError(f"„{name}“: Zeile {row} von „{c.name}“ hat schon einen Text. Leere sie im "
+                                     "Display-Fenster.", b["id"])
+                pin, flags = c.address, row - 1
+                for text in (p["on"], p["off"]):
+                    if len(str(text)) > DSP_TEXT:
+                        raise LogicError(f"„{name}“: Der Text ist länger als {DSP_TEXT} Zeichen.", b["id"])
+                texts.append((len(prog.records), str(p["on"]), str(p["off"])))
+                prog.needs = max(prog.needs, 10)
+            elif kind in LORA_KINDS:
+                if not board.lora:
+                    raise LogicError(f"„{name}“: Der {board.name} hat keinen Funk.", b["id"])
+                if not str(p["word"]).strip():
+                    raise LogicError(f"„{name}“: Das Stichwort fehlt.", b["id"])
+                if len(str(p["word"]).strip()) > 40:
+                    raise LogicError(f"„{name}“: Das Stichwort ist zu lang (höchstens 40 Zeichen).", b["id"])
+                a = lora_hash(p["word"])
+                if kind == "lrx":
+                    v = _ms(p["hold"], 0.05)
+                prog.uses_lora = True
+                prog.needs = max(prog.needs, 9)
             elif kind == "ctu":
                 a = min(65535, max(1, int(p["n"])))
             elif kind in ("ton", "tof", "tp"):
@@ -422,6 +476,17 @@ def compile_logic(profile: Profile, blocks: list | None = None, networks: list |
             raise LogicError(f"„{name}“: Ein Wert ist ungültig.", b["id"]) from None
         prog.records.append(_RECORD.pack(code, flags, pin, negate, *links, a, v))
 
+    for number, on, off in texts:  # Textdaten ans Ende; der Anzeige-Datensatz zeigt auf den ersten
+        first = len(prog.records)
+        fields = list(_RECORD.unpack(prog.records[number]))
+        fields[-2] = first
+        prog.records[number] = _RECORD.pack(*fields)
+        for text in (on, off):
+            data = i2c.device_text(text).encode("ascii").ljust(30, b"\0")
+            prog.records += [bytes([TEXT_CODE]) + data[:15], bytes([TEXT_CODE]) + data[15:]]
+    if len(prog.records) > max_blocks(board.key):
+        raise LogicError(f"Zu viele Bausteine samt Anzeige-Texten: {len(prog.records)}, der {board.name} "
+                         f"schafft {max_blocks(board.key)}.")
     if prog.uses_clock:
         for c in profile.controls:
             if c.kind not in I2C_KINDS and c.pin in (board.sda, board.scl):
@@ -454,6 +519,11 @@ def summary(b: dict, profile: Profile) -> str:
         days = int(p["days"]) & 127
         names = "täglich" if days == 127 else " ".join(n for i, n in enumerate(DAY_NAMES) if days >> i & 1)
         return f"{p['on']}–{p['off']} {names}"
+    if kind == "dsp":
+        return f"{c.name} Z{p['row']}: „{p['on']}“"
+    if kind in LORA_KINDS:
+        word = str(p["word"]).strip() or "Stichwort fehlt"
+        return f"„{word}“" + (f", Halten {iec_time(p['hold'])}" if kind == "lrx" else "")
     if kind == "ctu":
         return f"PV = {p['n']}"
     if kind in ("ton", "tof", "tp"):
